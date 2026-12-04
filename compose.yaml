@@ -1,0 +1,62 @@
+services:
+  db:
+    image: postgres:18.7-bookworm
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    ports:
+      - target: 5432
+        published: ${POSTGRES_HOST_PORT:-5432}
+        host_ip: 127.0.0.1
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-postgres}
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: 8080
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      READER_AUTH_USERNAME: ${READER_AUTH_USERNAME:?Set READER_AUTH_USERNAME}
+      READER_AUTH_PASSWORD: ${READER_AUTH_PASSWORD:?Set READER_AUTH_PASSWORD}
+      READER_SESSION_ACCESS_SECONDS: ${READER_SESSION_ACCESS_SECONDS:-600}
+      READER_SESSION_IDLE_SECONDS: ${READER_SESSION_IDLE_SECONDS:-2592000}
+      READER_SESSION_ABSOLUTE_SECONDS: ${READER_SESSION_ABSOLUTE_SECONDS:-7776000}
+      READER_AUTH_RECENT_SECONDS: ${READER_AUTH_RECENT_SECONDS:-600}
+      READER_AUTH_ATTEMPTS_PER_MINUTE: ${READER_AUTH_ATTEMPTS_PER_MINUTE:-30}
+      READER_GOOGLE_CLIENT_ID: ${READER_GOOGLE_CLIENT_ID:-}
+      READER_MAIL_ENABLED: ${READER_MAIL_ENABLED:-false}
+      READER_MAIL_FROM: ${READER_MAIL_FROM:-}
+      READER_MAIL_BASE_URL: ${READER_MAIL_BASE_URL:-}
+      SPRING_MAIL_HOST: ${SPRING_MAIL_HOST:-}
+      SPRING_MAIL_PORT: ${SPRING_MAIL_PORT:-587}
+      SPRING_MAIL_USERNAME: ${SPRING_MAIL_USERNAME:-}
+      SPRING_MAIL_PASSWORD: ${SPRING_MAIL_PASSWORD:-}
+    ports:
+      - "127.0.0.1:${READER_APP_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/actuator/health/readiness"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  postgres_data:

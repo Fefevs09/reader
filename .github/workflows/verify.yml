@@ -1,0 +1,30 @@
+name: Verify
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: ./mvnw -B -ntp -Ppostgres-it clean verify
+      - name: Confirm PostgreSQL integration tests ran
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          report = Path('target/failsafe-reports/TEST-dev.reader.PostgresNotesIT.xml')
+          cases = ET.parse(report).getroot().findall('testcase') if report.is_file() else []
+          total = sum(case.find('skipped') is None for case in cases)
+          if total < 1:
+              raise SystemExit('No PostgreSQL integration tests ran')
+          print(f'PostgreSQL integration tests: {total}')
+          PY
