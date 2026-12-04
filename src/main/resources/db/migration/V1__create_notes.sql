@@ -1,0 +1,5 @@
+CREATE TABLE notes (
+    id UUID PRIMARY KEY,
+    owner VARCHAR(255) NOT NULL,
+    content VARCHAR(10000) NOT NULL
+);
