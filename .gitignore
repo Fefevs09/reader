@@ -1,0 +1,15 @@
+# Maven
+/target/
+/.mvn/wrapper/maven-wrapper.jar
+
+# Local-only JDK and generated editor/OS files
+/.reader-local/
+.DS_Store
+.env
+.env.*
+!.env.example
+
+# IDEs
+.idea/
+*.iml
+.vscode/
