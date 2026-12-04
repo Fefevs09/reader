@@ -1,0 +1,51 @@
+# Estratégia de testes
+
+## Execução atual
+
+`ReaderHealthIntegrationTest` inicia a aplicação em porta aleatória e faz requisições HTTP reais. Verifica `200`, JSON `UP`, ausência de detalhes/componentes e que `/actuator/info` não está exposto. Execute com `./mvnw -Dtest=ReaderHealthIntegrationTest test` ou inclua no `./mvnw verify`.
+
+`NotesIntegrationTest` inicia aplicações em portas aleatórias usando um arquivo H2 em diretório temporário. Exercita criação e consulta, validação, autenticação, isolamento entre usuários, alteração de senha, reinício e health sem credencial. Execute `./mvnw -Dtest=NotesIntegrationTest test`; `./mvnw clean verify` executa a suíte completa.
+
+`DefaultDatabaseDirectoryTest` comprova criação privada e recusa sem alteração de um diretório permissivo em sistemas POSIX. `LocalAccountConfigurationTest` cobre nome de usuário PostgreSQL incompatível com U+0000. `NotesIntegrationTest` verifica Problem Details nos erros `400`, `401`, `404`, `405`, `406`, `415` e `500`, além dos cabeçalhos `WWW-Authenticate`, `Allow` e `Accept` quando aplicáveis.
+
+`DocsIntegrationTest` exercita a documentação opt-in e sua autenticação; `SafeLoggingTest` verifica ausência de mensagens e causas de exceções nos logs. `ArchitectureTest`, Checkstyle e SpotBugs participam do `verify`. Com Docker, `./mvnw -B -ntp -Ppostgres-it clean verify` acrescenta `PostgresNotesIT` via Failsafe, incluindo indisponibilidade do banco e probes. O profile falha se nenhum teste de integração executar.
+
+`ProductFlowTest` e `PostgresNotesIT` inserem contas sintéticas verificadas no banco isolado e exercitam login, notas de dois donos, perfil, sessões, revogação, replay de refresh, concorrência e exclusão recente. `EmailAuthIntegrationTest` usa entrega fake para cadastro, reenvio e reset, sem mensagens externas. `ProductRateLimitTest` exercita o limite local e `Retry-After`. `NotesIntegrationTest` mantém o fluxo Basic sob o perfil explícito `legacy`.
+
+`GoogleAuthIntegrationTest` usa RSA e servidor JWKS locais, além de entrega fake: verifica assinatura, claims, nonce, contas autoritativas e externas, conflitos e isolamento. `GoogleDisabledTest` cobre configuração ausente. Nenhuma conta Google real é usada nos testes.
+
+`FoldersIntegrationTest` exercita a API HTTP de pastas com H2. O mesmo fluxo roda em `PostgresNotesIT`, incluindo isolamento entre contas, validação, movimentação concorrente, bloqueio de exclusão com subpastas e remoção da hierarquia ao excluir a conta. Para rodar apenas o fluxo em H2, execute `./mvnw -Dtest=FoldersIntegrationTest test`.
+
+## Seleção por impacto
+
+| Mudança | Verificação esperada quando aplicável |
+| --- | --- |
+| Regra de negócio | Testes unitários de resultados e casos de borda |
+| Endpoint ou DTO | Status, validação, serialização e contrato HTTP |
+| Consulta ou persistência | Integração com o mecanismo real de banco |
+| Autorização | Acesso permitido e negado, incluindo outro usuário |
+| Migration | Aplicação sobre schema representativo e integridade dos dados |
+| Concorrência ou sincronização | Conflitos, duplicidade, ordem e recuperação conforme contrato |
+| Integração externa | Sucesso, falha, timeout e política de repetição adotada |
+| Documentação | Links, coerência e comandos; testes de aplicação só se afetados |
+
+Não é necessário executar todas as categorias em toda tarefa. Uma alteração simples não precisa de uma nova suíte sem benefício real.
+
+## Práticas
+
+- Prefira testes determinísticos, dados isolados e asserções sobre comportamento observável.
+- Use mocks para isolar dependências quando adequado; eles não comprovam integração real com banco ou rede.
+- Evite carregar o contexto inteiro do Spring para testes que dispensam esse custo.
+- Não use esperas arbitrárias para mascarar problemas de concorrência.
+- Acrescente teste de regressão quando ele capturar o defeito corrigido de forma útil.
+- Não use percentual de cobertura como prova de correção.
+
+JUnit e ferramentas Spring podem ser suficientes para muitos cenários. Testcontainers, WireMock, jqwik e outras ferramentas só devem ser adicionadas para uma necessidade identificada, sem duplicar recursos existentes.
+
+## Execução real
+
+Para alterações de comportamento HTTP, execute o backend e exercite o cenário quando o ambiente permitir. Os testes H2 comprovam o contrato HTTP local e a reabertura do arquivo. Para PostgreSQL, suba o Compose, verifique health, crie nota, reinicie/recrie apenas a aplicação, consulte a nota e pare com `docker compose down` sem remover o volume. Isso não substitui teste com o cliente Swift.
+
+## Evidências
+
+Informe comando executado, resultado, cenários relevantes e verificações não realizadas. Classifique falhas como introduzidas, preexistentes ou ainda sem diagnóstico, sustentando a classificação com evidências. Não repita a suíte completa sem necessidade após verificações suficientes, salvo mudanças adicionais ou dúvidas não resolvidas.

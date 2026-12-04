@@ -1,0 +1,84 @@
+# Contratos de API
+
+## Estado atual
+
+O cliente informado é Swift. Endpoints implementados:
+
+| Método e caminho | Autenticação | Resposta |
+| --- | --- | --- |
+| `GET /actuator/health` | Nenhuma | `200 OK`, JSON `{"status":"UP"}` |
+| `GET /actuator/health/liveness` | Nenhuma | Estado do processo, sem consulta ao banco |
+| `GET /actuator/health/readiness` | Nenhuma | Estado de prontidão incluindo o banco; `503` se indisponível |
+| `POST /api/notes` | Bearer; Basic no perfil `legacy` | `201 Created`, JSON `{"id":"UUID","content":"..."}`, cabeçalho `Location: /api/notes/{id}` |
+| `GET /api/notes/{id}` | Bearer; Basic no perfil `legacy` | `200 OK` com o mesmo JSON da criação |
+| `GET /api/folders?page=0&size=30&parentId=<UUID>` | Bearer | `200` com `{items,page,size,hasNext}`; lista raízes sem `parentId` ou filhos diretos com ele |
+| `POST /api/folders` | Bearer | `{name,parentId?,color?,icon?}`; `201` com a pasta e `Location: /api/folders/{id}` |
+| `GET /api/folders/{id}` | Bearer | `200` com a pasta |
+| `PATCH /api/folders/{id}` | Bearer | Objeto não vazio com qualquer combinação de `{name,color,icon}`; omitidos preservam e `null` limpa cor/ícone |
+| `PUT /api/folders/{id}/parent` | Bearer | `{parentId}`; `200` com a pasta após a movimentação |
+| `PUT /api/folders/{id}/position` | Bearer | `{position}`; `200` com a pasta após reordenação dentro do nível |
+| `DELETE /api/folders/{id}` | Bearer | `204` se a pasta estiver sem subpastas; `409` se houver subpastas |
+| `POST /api/auth/login` | Nenhuma | `{email,password}`; `200` com tokens ou `401` |
+| `POST /api/auth/refresh` | Nenhuma | `{refreshToken}`; rotaciona ambos os tokens ou retorna `401` |
+| `POST /api/auth/register` | Nenhuma | `{email}`; `202` genérico, sem senha pré-plantada |
+| `POST /api/auth/email-verification/resend` | Nenhuma | `{email}`; `202` genérico |
+| `POST /api/auth/email-verification/confirm` | Nenhuma | `{token,password}`; valida email, define senha e retorna `204` |
+| `POST /api/auth/password-reset/request` | Nenhuma | `{email}`; `202` genérico |
+| `POST /api/auth/password-reset/confirm` | Nenhuma | `{token,newPassword}`; redefine senha, revoga sessões e retorna `204` |
+| `POST /api/auth/google/challenge` | Nenhuma | `200` com `{nonce,expiresIn}`; nonce de uso único, válido por 300 segundos |
+| `POST /api/auth/google` | Nenhuma | `{idToken}`; `200` com sessão ou `202` quando é necessária prova de email externo |
+| `POST /api/auth/google/email-confirmation` | Nenhuma | `{token}` do email; `200` com a primeira sessão |
+| `POST /api/auth/logout` | Bearer | `204`; revoga a sessão atual |
+| `GET /api/me` | Bearer | `{id,email,emailVerified,displayName}` |
+| `PATCH /api/me` | Bearer | Altera somente `displayName` e retorna o perfil |
+| `DELETE /api/me` | Bearer recente | `204`; exclui a conta e seus dados próprios |
+| `GET /api/me/sessions` | Bearer | Lista sessões próprias sem tokens ou hashes |
+| `DELETE /api/me/sessions/{id}` | Bearer | `204` para sessão própria; `404` para alheia ou ausente |
+
+Login e refresh retornam `{tokenType:"Bearer",accessToken,expiresIn,refreshToken}` e `Cache-Control: no-store`. O access token dura até dez minutos; o refresh limita inatividade a 30 dias e a sessão a 90 dias. Reuso de refresh anterior revoga a sessão, inclusive o access token mais novo. Renovação não altera o instante de autenticação exigido para excluir a conta; a janela padrão é dez minutos. Senhas são verificadas com PBKDF2, com limite de 1024 bytes UTF-8. Tentativas de login e refresh são limitadas em memória por endereço direto e identidade; `429` inclui `Retry-After`.
+
+Cadastro e reenvio não diferenciam contas existentes e ausentes pela resposta. O primeiro registro cria conta sem senha; a senha é escolhida após a prova de email. Confirmação expira em 24 horas e recuperação em 30 minutos; confirmações são de uso único e invalidam desafios irmãos da mesma finalidade. Uma nova solicitação não invalida links anteriores. Senhas não podem ser em branco e precisam de pelo menos 8 unidades UTF-16 e no máximo 1024 bytes UTF-8, sem U+0000 ou substitutos isolados. A recuperação não cria senha para conta somente externa. Email é opt-in: sem entrega configurada, solicitações continuam retornando `202`, mas os links não são enviados.
+
+Para Google, obtenha um nonce e inclua-o no ID token assinado enviado ao backend. O servidor valida assinatura, emissor, audiência, expiração, `sub`, `azp` quando aplicável e nonce; chaves são obtidas do JWKS oficial somente na validação. Gmail verificado e contas Workspace verificadas com `hd` podem criar sessão diretamente. Outros emails exigem confirmação por SMTP em até 24 horas. A identidade é vinculada pelo `sub`; email já usado por outra conta retorna `409` com orientação para o método original, sem mesclagem. Tokens e nonce são enviados com `Cache-Control: no-store`. Sem client ID ou quando a verificação está indisponível, a resposta é `503` genérica.
+
+No POST envie `Content-Type: application/json` e `{"content":"..."}`. O conteúdo deve ser uma string JSON, é preservado como recebido, deve conter algum caractere diferente de espaço em branco e ter no máximo 10.000 unidades UTF-16. JSON inválido, UUID fora do formato canônico ou conteúdo ausente, não textual, em branco ou longo demais retorna `400`; mídia diferente de JSON retorna `415`. Sem credencial válida, as rotas de notas retornam `401`; UUID válido inexistente ou pertencente a outro usuário retorna `404`. O identificador é gerado pelo servidor.
+
+Chaves JSON repetidas são rejeitadas com `400`; campos adicionais únicos são ignorados. Conteúdo com U+0000 ou unidades substitutas UTF-16 isoladas retorna `400`; pares válidos, como emojis, são preservados. Detalhes e componentes de saúde não são retornados. Health é o único endpoint Actuator exposto; descoberta está desativada e `/actuator`, `/actuator/info` e `/actuator/metrics` não estão disponíveis. A aplicação liga em `127.0.0.1` por padrão.
+
+## Pastas
+
+Pastas têm `id`, `name`, `parentId`, `color`, `icon` e `position`; opcionais sem valor são retornados como `null`. Cor aceita `#RRGGBB` e é normalizada para maiúsculas; ícone aceita identificador ASCII minúsculo iniciado por letra. Criar ou mover anexa ao fim do nível. Reordenação usa posição base zero entre irmãs; listagem usa `sort_position ASC, id ASC`, paginação base zero, tamanho padrão configurável por `READER_FOLDERS_DEFAULT_PAGE_SIZE` (padrão 30, máximo 100). `parentId` ausente lista raízes; informado lista somente filhos diretos.
+
+Cada resposta de pasta contém `{id,name,parentId,color,icon,position}`; `parentId`, `color` e `icon` são `null` quando ausentes. A listagem retorna `{items,page,size,hasNext}` e ordena por posição, depois UUID. Para criar uma subpasta, envie o UUID da pasta pai no `POST`. Para criar na raiz, omita `parentId` ou envie `null`. Para mover para a raiz, envie `{"parentId":null}` explicitamente no `PUT`. A movimentação leva as subpastas junto, preserva os identificadores e pode ser repetida para o mesmo destino.
+
+O nome aceita de 1 a 200 unidades UTF-16 após remover espaços em branco das extremidades, sem U+0000 ou substitutos isolados. Nomes repetidos são permitidos. Campos extras ou tipos inválidos retornam `400`. As operações exigem UUIDs canônicos e retornam `404` tanto para pasta ou pai inexistente quanto para recurso de outra conta. Mover para a própria pasta ou para uma descendente retorna `409`. A exclusão individual exige uma pasta sem subpastas. A exclusão da conta também remove toda a hierarquia da conta.
+
+As rotas de pastas estão disponíveis no modo de produto. O contrato atual das notas é independente da hierarquia.
+
+## Erros
+
+Erros HTTP usam `Content-Type: application/problem+json` no formato RFC 9457, com `type: "about:blank"`, título, status e detalhes públicos fixos. O corpo não inclui exceções, consultas SQL ou conteúdo interno. `401` mantém `WWW-Authenticate`; `405` mantém `Allow`; `415` mantém `Accept` quando disponível. Respostas `406` também usam Problem Details. Falhas inesperadas retornam `500` genérico; o diagnóstico fica apenas no log do servidor.
+
+No modo Bearer, `/api/**` é stateless e dispensa CSRF; não há autenticação por cookie. No perfil `legacy`, CSRF é dispensado apenas para `POST /api/notes`; outras escritas podem receber `403` antes do MVC. Métodos não suportados que chegam ao MVC retornam `405` com `Allow`.
+
+## Contrato vigente
+
+O perfil opcional `docs` expõe OpenAPI e Swagger UI autenticados; veja [desenvolvimento](development.md). A documentação gerada cobre as operações implementadas.
+
+Para cada operação relevante, identifique método e caminho, autenticação, entradas, respostas, validações, erros e efeitos persistidos. Defina paginação, datas, identificadores, campos opcionais e limites de forma consistente com a implementação e o cliente.
+
+## Compatibilidade com Swift
+
+Antes de alterar um contrato público, verifique os consumidores conhecidos. Avalie remoção e renomeação de campos, mudança de tipos, novos valores de enum, tratamento de null e alterações de status. Quando o cliente não puder ser inspecionado, declare essa lacuna.
+
+Mudanças incompatíveis precisam de uma estratégia explícita: adaptação coordenada, compatibilidade temporária ou versionamento conforme a necessidade. Não acople serialização pública às alterações internas de entidades de persistência.
+
+## Erros e repetição
+
+Preserve o formato Problem Details RFC 9457 já implementado. Respostas devem permitir tratamento pelo cliente sem expor dados sensíveis.
+
+Documente idempotência e tratamento de requisições repetidas onde o comportamento exigir isso. Não introduza políticas de retry ou resolução de conflitos sem definir os efeitos esperados.
+
+## Validação
+
+Verifique serialização, validação de entrada, códigos HTTP, autorização e comportamento do consumidor quando disponível. Atualize especificação e testes junto da implementação. Registre limitações da verificação ponta a ponta.
