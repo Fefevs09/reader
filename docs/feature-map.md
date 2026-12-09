@@ -11,6 +11,7 @@ Este mapa conecta a linguagem do usuário ao código e às verificações. Funci
 | Conta local | Parcial: uma conta configurada, sem cadastro | `src/main/java/dev/reader/LocalSecurityConfiguration.java` | HTTP Basic | `./mvnw -Dtest=NotesIntegrationTest test` |
 | Pastas e subpastas | Implementado e verificado | `src/main/java/dev/reader/FoldersController.java`, migration V5 | `GET/POST /api/folders`, `GET/PATCH/DELETE /api/folders/{id}`, `PUT /api/folders/{id}/parent` | `./mvnw -Dtest=FoldersIntegrationTest test` |
 | Sincronização | Ausente | — | — | Sem sincronização implementada |
+| Arquivos privados | Implementado, opt-in | FileStorage, FileCatalog, FilesController, V9 | [API](api.md#arquivos-privados) | FileStorageIntegrationTest e PostgresFileStorageIT |
 | Anexos | Ausente | — | — | Sem endpoint implementado |
 | Compartilhamento | Ausente | — | — | Sem endpoint implementado |
 

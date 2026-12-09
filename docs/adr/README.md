@@ -30,3 +30,5 @@ Se aplicável, link para o teste ou regra automatizada.
 ```
 
 Quando uma decisão for substituída, preserve o histórico e faça referência ao novo ADR. Não crie agora um ADR aprovando uma arquitetura que ainda não foi investigada.
+
+[0005 — Arquivos privados com staging e publicação validada](0005-arquivos-privados.md)

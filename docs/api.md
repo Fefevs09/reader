@@ -82,3 +82,32 @@ Documente idempotência e tratamento de requisições repetidas onde o comportam
 ## Validação
 
 Verifique serialização, validação de entrada, códigos HTTP, autorização e comportamento do consumidor quando disponível. Atualize especificação e testes junto da implementação. Registre limitações da verificação ponta a ponta.
+
+## Arquivos privados
+
+Com `reader.files.enabled=true` no modo de produto, todos os caminhos abaixo exigem Bearer. O identificador é UUID gerado pelo servidor. Metadados contêm `id, category, mediaType, size, sha256, sourceId, state`. O campo opcional `sourceId` referencia outro arquivo da conta e passa a null se a origem for excluída. Capa e miniatura são arquivos enviados pelo cliente.
+
+| Método e caminho | Entrada e resultado |
+| --- | --- |
+| GET /api/files/quota | 200 com usedBytes (inclui reservas) e limitBytes |
+| GET /api/files | 200 com array de metadados da conta, ordenado por UUID |
+| POST /api/files?category=IMAGE | Corpo binário. Envie Content-Type, Content-Length e X-Content-SHA256. sourceId é parâmetro opcional. 201 com metadados READY |
+| POST /api/files/uploads | JSON com category, mediaType, size em bytes, sha256 e sourceId opcional. 201 com id, url, signedHeaders e expiresAt |
+| POST /api/files/{id}/complete | Corpo vazio após PUT bem-sucedido. 200 com metadados READY |
+| GET /api/files/{id} | 200 com metadados |
+| DELETE /api/files/{id} | 204. Libera cota no commit e agenda a exclusão dos objetos |
+| GET /api/files/{id}/content | 200 com bytes READY em streaming, Content-Length, Content-Type validado, Content-Disposition attachment, Cache-Control private, no-store e X-Content-Type-Options nosniff |
+| POST /api/files/{id}/download-url | 200 com id, url, signedHeaders e expiresAt para GET de um arquivo READY |
+
+O checksum é o SHA-256 dos bytes originais em 64 dígitos hexadecimais minúsculos. Faça o PUT diretamente no URL retornado, com os mesmos bytes e todos os valores de signedHeaders. HTTP define Host a partir do URL e Content-Length pelo tamanho do corpo. Content-Type precisa corresponder ao assinado. Preserve o caminho e a query assinados. O servidor compara tamanho e checksum e valida o formato antes de publicar. O PUT expira em 5 minutos por padrão. O cliente deve solicitar a conclusão antes desse prazo. Uma falha de validação ou de leitura do staging consome a reserva e exige nova iniciação.
+
+| Categoria | MIME aceito | Limite padrão | Largura e altura máximas |
+| --- | --- | --- | --- |
+| IMAGE | image/png, image/jpeg | 10 MiB | 4096 px |
+| PDF | application/pdf | 25 MiB | — |
+| COVER | image/png, image/jpeg | 2 MiB | 2048 px |
+| THUMBNAIL | image/png, image/jpeg | 512 KiB | 512 px |
+
+Cota padrão de 512 MiB por conta. O GET assinado dura 2 minutos por padrão e retorna o tipo validado, attachment e private, no-store gravados no objeto. Um portador do URL pode usá-lo sem Bearer enquanto o objeto existir e a assinatura for válida.
+
+Erros da API usam Problem Details. 400 indica parâmetros, tamanho real ou checksum inválidos. 401 exige autenticação. 404 cobre identificador ausente, alheio ou origem alheia. 409 indica cota insuficiente, reserva vencida, staging ausente ou estado incompatível. 413 indica excesso de bytes declarados. 415 indica MIME, formato, dimensões ou conteúdo estrutural inválidos. 503 indica falha de acesso ao S3. Respostas do próprio endpoint S3 seguem o contrato desse serviço.
