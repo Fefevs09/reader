@@ -107,3 +107,11 @@ Em trabalho paralelo, cada instância deve ter portas, banco/schema e armazename
 ## Solução de problemas
 
 Quando ocorrer falha, registre comando, ambiente, mensagem relevante e diagnóstico. Diferencie erro da alteração de falha preexistente ou indisponibilidade do ambiente. Corrija esta página quando o procedimento documentado estiver errado.
+
+## Armazenamento local de arquivos
+
+A API de arquivos é opt-in. Configure `reader.files.enabled=true`, `reader.files.endpoint` (URL interno), `reader.files.bucket`, `reader.files.access-key` e `reader.files.secret-key` em configuração local ou variáveis do Spring. O bucket privado deve existir previamente, sem versionamento, em serviço descartável próprio. Reserve todo o prefixo `reader/files/` para este banco. Conceda à aplicação listagem do prefixo e leitura, gravação e exclusão dos objetos. Um banco restaurado precisa de um bucket correspondente antes de habilitar o worker.
+
+`reader.files.public-endpoint` define o URL alcançável pelo cliente para assinatura e usa o interno por padrão. Para o teste local pode ser outra porta ou hostname do mesmo serviço. `reader.files.path-style` é true por padrão e `reader.files.region` usa us-east-1. Credenciais podem ser fornecidas por READER_FILES_ACCESSKEY e READER_FILES_SECRETKEY conforme o binding de ambiente do Spring, ou via propriedades locais.
+
+Sob `reader.files.`, configure quota-bytes, image-bytes, pdf-bytes, cover-bytes, thumbnail-bytes e image-pixels, cover-pixels, thumbnail-pixels. Os TTLs put-ttl-seconds e get-ttl-seconds admitem 1 a 3600 segundos. cleanup-ms define o intervalo do worker (60000 por padrão). Os limites padrão estão no [contrato de arquivos](api.md#arquivos-privados).

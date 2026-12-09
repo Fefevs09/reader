@@ -40,3 +40,5 @@ Não adote atualização automática e descontrolada do schema em produção. Pa
 ## Observabilidade
 
 Logs e métricas devem ajudar a explicar falhas e verificar fluxos. Avalie health checks e correlação de requisições conforme a necessidade. Não exponha tokens, conteúdo privado de notas ou endpoints administrativos sem proteção.
+
+O armazenamento privado opt-in mantém metadados, reservas e outbox em JDBC e bytes em S3 compatível. O ciclo PENDING → FINALIZING → READY e a reconciliação de objetos estão na [ADR 0005](adr/0005-arquivos-privados.md).

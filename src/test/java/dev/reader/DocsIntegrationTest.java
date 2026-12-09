@@ -36,6 +36,7 @@ class DocsIntegrationTest {
 			assertFalse(json.contains("/actuator"));
 			assertFalse(json.contains("test-password"));
 			assertEquals(20, api.path("paths").size());
+			assertFalse(api.path("paths").has("/api/files"));
 			var paths = api.path("paths");
 			assertTrue(paths.path("/api/folders").path("get").path("responses").path("200")
 					.path("content").path("application/json").path("schema").path("$ref").asText().endsWith("/FolderPageResponse"));
@@ -105,8 +106,9 @@ class DocsIntegrationTest {
 	void foldersControllerIsExcludedFromLegacyProfile() {
 		try (var context = new SpringApplicationBuilder(ReaderApplication.class).profiles("legacy").initializers(ctx ->
 				ctx.getEnvironment().getPropertySources().addFirst(new MapPropertySource("legacy-folders-test", Map.of(
-						"server.port", "0", "spring.datasource.url", "jdbc:h2:mem:legacy-folders", "reader.auth.username", "alice", "reader.auth.password", "test-password")))).run()) {
+						"reader.files.enabled", true, "server.port", "0", "spring.datasource.url", "jdbc:h2:mem:legacy-folders", "reader.auth.username", "alice", "reader.auth.password", "test-password")))).run()) {
 			assertTrue(context.getBeansOfType(FoldersController.class).isEmpty());
+			assertTrue(context.getBeansOfType(FilesController.class).isEmpty());
 		}
 	}
 
