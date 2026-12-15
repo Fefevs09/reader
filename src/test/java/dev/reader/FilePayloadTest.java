@@ -40,7 +40,7 @@ class FilePayloadTest {
 		}
 	}
 	private byte[] read(byte[] bytes, String type, int limit) throws Exception {
-		var file = new FileCatalog.Metadata(UUID.randomUUID(), "IMAGE", type, bytes.length, FilePayload.sha256(bytes), null, "FINALIZING");
+		var file = new FileCatalog.Metadata(UUID.randomUUID(), "IMAGE", type, bytes.length, FilePayload.sha256(bytes), null, null, "FINALIZING");
 		return FilePayload.read(new ByteArrayInputStream(bytes), file, limit);
 	}
 }

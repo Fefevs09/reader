@@ -121,7 +121,7 @@ class NotesIntegrationTest {
 	@Test
 	void unexpectedServerFailuresReturnGenericProblemDetails() throws Exception {
 		try (var app = start("jdbc:h2:mem:problem-test", "alice", "test-password")) {
-			app.getBean(JdbcTemplate.class).execute("DROP TABLE notes");
+			app.getBean(JdbcTemplate.class).execute("ALTER TABLE notes RENAME TO unavailable_notes");
 			var response = request("GET", "/api/notes/" + UUID.randomUUID(), null, "alice", "test-password");
 			assertEquals(500, response.statusCode());
 			assertProblem(response, 500);

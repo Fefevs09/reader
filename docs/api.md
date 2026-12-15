@@ -85,14 +85,14 @@ Verifique serialização, validação de entrada, códigos HTTP, autorização e
 
 ## Arquivos privados
 
-Com `reader.files.enabled=true` no modo de produto, todos os caminhos abaixo exigem Bearer. O identificador é UUID gerado pelo servidor. Metadados contêm `id, category, mediaType, size, sha256, sourceId, state`. O campo opcional `sourceId` referencia outro arquivo da conta e passa a null se a origem for excluída. Capa e miniatura são arquivos enviados pelo cliente.
+Com `reader.files.enabled=true` no modo de produto, todos os caminhos abaixo exigem Bearer. O identificador é UUID gerado pelo servidor. Metadados contêm `id, category, mediaType, size, sha256, sourceId, noteId, state`. O campo opcional `sourceId` referencia outro arquivo da conta e passa a `null` se a origem for excluída. O campo opcional `noteId` referencia uma nota de produto da mesma conta e passa a `null` se a nota for excluída, mantendo o arquivo, o acesso do dono e a cota. Capa e miniatura são arquivos enviados pelo cliente.
 
 | Método e caminho | Entrada e resultado |
 | --- | --- |
 | GET /api/files/quota | 200 com usedBytes (inclui reservas) e limitBytes |
-| GET /api/files | 200 com array de metadados da conta, ordenado por UUID |
-| POST /api/files?category=IMAGE | Corpo binário. Envie Content-Type, Content-Length e X-Content-SHA256. sourceId é parâmetro opcional. 201 com metadados READY |
-| POST /api/files/uploads | JSON com category, mediaType, size em bytes, sha256 e sourceId opcional. 201 com id, url, signedHeaders e expiresAt |
+| GET /api/files | 200 com array de metadados da conta, ordenado por UUID. Parâmetro opcional `noteId` filtra por nota do mesmo dono |
+| POST /api/files?category=IMAGE | Corpo binário. Envie Content-Type, Content-Length e X-Content-SHA256. `sourceId` e `noteId` são parâmetros opcionais. 201 com metadados READY |
+| POST /api/files/uploads | JSON com category, mediaType, size em bytes, sha256 e campos opcionais `sourceId` e `noteId`. 201 com id, url, signedHeaders e expiresAt |
 | POST /api/files/{id}/complete | Corpo vazio após PUT bem-sucedido. 200 com metadados READY |
 | GET /api/files/{id} | 200 com metadados |
 | DELETE /api/files/{id} | 204. Libera cota no commit e agenda a exclusão dos objetos |
@@ -110,4 +110,4 @@ O checksum é o SHA-256 dos bytes originais em 64 dígitos hexadecimais minúscu
 
 Cota padrão de 512 MiB por conta. O GET assinado dura 2 minutos por padrão e retorna o tipo validado, attachment e private, no-store gravados no objeto. Um portador do URL pode usá-lo sem Bearer enquanto o objeto existir e a assinatura for válida.
 
-Erros da API usam Problem Details. 400 indica parâmetros, tamanho real ou checksum inválidos. 401 exige autenticação. 404 cobre identificador ausente, alheio ou origem alheia. 409 indica cota insuficiente, reserva vencida, staging ausente ou estado incompatível. 413 indica excesso de bytes declarados. 415 indica MIME, formato, dimensões ou conteúdo estrutural inválidos. 503 indica falha de acesso ao S3. Respostas do próprio endpoint S3 seguem o contrato desse serviço.
+Erros da API usam Problem Details. 400 indica parâmetros, tamanho real ou checksum inválidos. 401 exige autenticação. 404 cobre identificador ausente, alheio, origem alheia ou `noteId` ausente, alheio ou de nota legada. 409 indica cota insuficiente, reserva vencida, staging ausente, estado incompatível ou `noteId` informado divergente da nota já vinculada ao `sourceId`. 413 indica excesso de bytes declarados. 415 indica MIME, formato, dimensões ou conteúdo estrutural inválidos. 503 indica falha de acesso ao S3. Respostas do próprio endpoint S3 seguem o contrato desse serviço.

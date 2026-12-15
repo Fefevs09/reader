@@ -35,6 +35,8 @@ final class SchemaMigrationAssertions {
 		flyway = Flyway.configure().dataSource(source).load();
 		flyway.migrate();
 		assertTrue(Arrays.stream(flyway.info().applied()).anyMatch(migration -> "6".equals(migration.getVersion().getVersion())));
+		assertTrue(Arrays.stream(flyway.info().applied()).anyMatch(migration -> "9".equals(migration.getVersion().getVersion())));
+		assertTrue(Arrays.stream(flyway.info().applied()).anyMatch(migration -> "10".equals(migration.getVersion().getVersion())));
 		assertEquals(0, jdbc.queryForObject("SELECT sort_position FROM folders WHERE id=?", Integer.class, a));
 		assertEquals(1, jdbc.queryForObject("SELECT sort_position FROM folders WHERE id=?", Integer.class, z));
 		assertEquals(0, jdbc.queryForObject("SELECT sort_position FROM folders WHERE id=?", Integer.class, child));
@@ -57,7 +59,14 @@ final class SchemaMigrationAssertions {
 		jdbc.update("INSERT INTO used_refresh_tokens (token_hash, session_id, used_at) VALUES (?, ?, ?)", "c".repeat(64), session, now);
 		jdbc.update("INSERT INTO auth_challenges (id, user_id, purpose, token_hash, expires_at) VALUES (?, ?, ?, ?, ?)", UUID.randomUUID(), user, "PASSWORD_RESET", "d".repeat(64), now);
 		assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("INSERT INTO auth_challenges (id, user_id, purpose, token_hash, expires_at) VALUES (?, ?, ?, ?, ?)", UUID.randomUUID(), user, "INVALID", "e".repeat(64), now));
-		jdbc.update("INSERT INTO notes (id, owner_user_id, content) VALUES (?, ?, ?)", UUID.randomUUID(), user, "modern content");
+		UUID modernNote = UUID.randomUUID();
+		jdbc.update("INSERT INTO notes (id, owner_user_id, content) VALUES (?, ?, ?)", modernNote, user, "modern content");
+		UUID linkedFile = UUID.randomUUID();
+		jdbc.update("INSERT INTO reader_files(id,owner_id,category,media_type,byte_size,sha256,note_id,state,final_key,expires_at,lease_until) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+				linkedFile, user, "IMAGE", "image/png", 10L, "a".repeat(64), modernNote, "READY", "reader/files/final/" + linkedFile, now, now);
+		jdbc.update("DELETE FROM notes WHERE id=?", modernNote);
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM reader_files WHERE id=? AND note_id IS NULL", Integer.class, linkedFile));
+		jdbc.update("DELETE FROM reader_files WHERE id=?", linkedFile);
 		assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("INSERT INTO notes (id, content) VALUES (?, ?)", UUID.randomUUID(), "no owner"));
 		assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("INSERT INTO notes (id, owner, owner_user_id, content) VALUES (?, ?, ?, ?)", UUID.randomUUID(), "legacy", user, "two owners"));
 		assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("INSERT INTO notes (id, owner_user_id, content) VALUES (?, ?, ?)", UUID.randomUUID(), UUID.randomUUID(), "unknown owner"));

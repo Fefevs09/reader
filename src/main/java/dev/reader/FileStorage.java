@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import io.swagger.v3.oas.annotations.media.Schema;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -22,7 +23,13 @@ import software.amazon.awssdk.awscore.presigner.PresignedRequest;
 
 final class FileStorage {
 	enum Category { IMAGE, PDF, COVER, THUMBNAIL }
-	record Upload(Category category, String mediaType, long size, String sha256, UUID sourceId) {}
+	record Upload(
+			@Schema(requiredMode = Schema.RequiredMode.REQUIRED) Category category,
+			@Schema(requiredMode = Schema.RequiredMode.REQUIRED) String mediaType,
+			@Schema(requiredMode = Schema.RequiredMode.REQUIRED, minimum = "1") long size,
+			@Schema(requiredMode = Schema.RequiredMode.REQUIRED, pattern = "^[0-9a-f]{64}$") String sha256,
+			@Schema(nullable = true) UUID sourceId,
+			@Schema(nullable = true) UUID noteId) {}
 	record Link(UUID id, String url, Map<String, List<String>> signedHeaders, Instant expiresAt) {
 		@Override public String toString() { return "File link " + id; }
 	}
@@ -59,12 +66,12 @@ final class FileStorage {
 		return limit;
 	}
 	private FileCatalog.Metadata metadata(Upload u, String state) {
-		if (u.category() == null || u.sha256() == null || !u.sha256().matches("[0-9a-f]{64}") || u.size() < 1) throw FileCatalog.error(HttpStatus.BAD_REQUEST);
+		if (u.category() == null || u.mediaType() == null || u.sha256() == null || !u.sha256().matches("[0-9a-f]{64}") || u.size() < 1) throw FileCatalog.error(HttpStatus.BAD_REQUEST);
 		if (u.size() > limits.get(u.category()).bytes()) throw FileCatalog.error(HttpStatus.PAYLOAD_TOO_LARGE);
 		boolean valid = u.category() == Category.PDF ? "application/pdf".equals(u.mediaType()) :
 				"image/png".equals(u.mediaType()) || "image/jpeg".equals(u.mediaType());
 		if (!valid) throw FileCatalog.error(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
-		return new FileCatalog.Metadata(UUID.randomUUID(), u.category().name(), u.mediaType(), u.size(), u.sha256(), u.sourceId(), state);
+		return new FileCatalog.Metadata(UUID.randomUUID(), u.category().name(), u.mediaType(), u.size(), u.sha256(), u.sourceId(), u.noteId(), state);
 	}
 	FileCatalog.Metadata direct(UUID owner, Upload upload, InputStream input) throws IOException {
 		var m = metadata(upload, "FINALIZING");

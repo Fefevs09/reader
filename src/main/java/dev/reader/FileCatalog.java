@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import io.swagger.v3.oas.annotations.media.Schema;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -12,12 +13,20 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 final class FileCatalog {
-	record Metadata(UUID id, String category, String mediaType, long size, String sha256, UUID sourceId, String state) {}
+	record Metadata(
+			@Schema(requiredMode = Schema.RequiredMode.REQUIRED) UUID id,
+			@Schema(requiredMode = Schema.RequiredMode.REQUIRED) String category,
+			@Schema(requiredMode = Schema.RequiredMode.REQUIRED) String mediaType,
+			@Schema(requiredMode = Schema.RequiredMode.REQUIRED, minimum = "1") long size,
+			@Schema(requiredMode = Schema.RequiredMode.REQUIRED, pattern = "^[0-9a-f]{64}$") String sha256,
+			@Schema(requiredMode = Schema.RequiredMode.REQUIRED, nullable = true) UUID sourceId,
+			@Schema(requiredMode = Schema.RequiredMode.REQUIRED, nullable = true) UUID noteId,
+			@Schema(requiredMode = Schema.RequiredMode.REQUIRED) String state) {}
 	record Quota(long usedBytes, long limitBytes) {}
 	record Entry(Metadata file, String stage, String target, Instant expiry, Instant lease) {}
 	private static final RowMapper<Entry> ROW = (r, i) -> new Entry(new Metadata(r.getObject("id", UUID.class),
 			r.getString("category"), r.getString("media_type"), r.getLong("byte_size"), r.getString("sha256"),
-			r.getObject("source_id", UUID.class), r.getString("state")), r.getString("stage_key"), r.getString("final_key"),
+			r.getObject("source_id", UUID.class), r.getObject("note_id", UUID.class), r.getString("state")), r.getString("stage_key"), r.getString("final_key"),
 			r.getTimestamp("expires_at").toInstant(), r.getTimestamp("lease_until").toInstant());
 	private final JdbcTemplate jdbc;
 	private final TransactionTemplate tx;
@@ -46,17 +55,29 @@ final class FileCatalog {
 		return jdbc.query("SELECT * FROM reader_files WHERE owner_id=? AND id=?", ROW, owner, id)
 				.stream().findFirst().orElseThrow(() -> error(HttpStatus.NOT_FOUND));
 	}
-	List<Metadata> list(UUID owner) {
-		return jdbc.query("SELECT * FROM reader_files WHERE owner_id=? ORDER BY id", ROW, owner).stream().map(Entry::file).toList();
+	List<Metadata> list(UUID owner, UUID noteId) {
+		if (noteId == null) {
+			return jdbc.query("SELECT * FROM reader_files WHERE owner_id=? ORDER BY id", ROW, owner).stream().map(Entry::file).toList();
+		}
+		if (jdbc.queryForList("SELECT id FROM notes WHERE id=? AND owner_user_id=?", UUID.class, noteId, owner).isEmpty()) {
+			throw error(HttpStatus.NOT_FOUND);
+		}
+		return jdbc.query("SELECT * FROM reader_files WHERE owner_id=? AND note_id=? ORDER BY id", ROW, owner, noteId).stream().map(Entry::file).toList();
 	}
 	Entry reserve(UUID owner, Metadata m, String stage, Instant expiry, Instant lease) {
 		return tx.execute(s -> {
 			if (!lock(owner)) throw error(HttpStatus.NOT_FOUND);
-			if (m.sourceId() != null) get(owner, m.sourceId());
+			if (m.noteId() != null && jdbc.queryForList("SELECT id FROM notes WHERE id=? AND owner_user_id=? FOR UPDATE", UUID.class, m.noteId(), owner).isEmpty()) {
+				throw error(HttpStatus.NOT_FOUND);
+			}
+			if (m.sourceId() != null) {
+				UUID sourceNoteId = get(owner, m.sourceId()).file().noteId();
+				if (m.noteId() != null && sourceNoteId != null && !m.noteId().equals(sourceNoteId)) throw error(HttpStatus.CONFLICT);
+			}
 			if (m.size() > limit - quota(owner).usedBytes()) throw error(HttpStatus.CONFLICT);
 			String target = "reader/files/final/" + m.id();
-			jdbc.update("INSERT INTO reader_files(id,owner_id,category,media_type,byte_size,sha256,source_id,state,stage_key,final_key,expires_at,lease_until) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-					m.id(), owner, m.category(), m.mediaType(), m.size(), m.sha256(), m.sourceId(), m.state(), stage, target,
+			jdbc.update("INSERT INTO reader_files(id,owner_id,category,media_type,byte_size,sha256,source_id,note_id,state,stage_key,final_key,expires_at,lease_until) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+					m.id(), owner, m.category(), m.mediaType(), m.size(), m.sha256(), m.sourceId(), m.noteId(), m.state(), stage, target,
 					Timestamp.from(expiry), Timestamp.from(lease));
 			return get(owner, m.id());
 		});
@@ -88,7 +109,8 @@ final class FileCatalog {
 	}
 	private static void retire(JdbcTemplate jdbc, Entry row) {
 		queueStage(jdbc, row);
-		queue(jdbc, row.target(), row.file().state().equals("FINALIZING") ? row.lease().plusSeconds(300) : Instant.now());
+		if (row.file().state().equals("FINALIZING")) queue(jdbc, row.target(), row.lease().plusSeconds(300));
+		else jdbc.update("INSERT INTO file_deletions(object_key,delete_after) VALUES(?,CURRENT_TIMESTAMP)", row.target());
 		jdbc.update("DELETE FROM reader_files WHERE id=?", row.file().id());
 	}
 	// Caller holds the owner lock even when the S3 integration is disabled.
