@@ -15,6 +15,10 @@ O cliente informado é Swift. Endpoints implementados:
 | `GET /api/notes/{id}/versions?page=0&size=30` | Bearer | `200` com `{items:[{version,createdAt}],page,size,hasNext}` |
 | `GET /api/notes/{id}/versions/{version}` | Bearer | `200` com `{noteId,version,content,createdAt}` |
 | `POST /api/notes/{id}/versions/{version}/restore` | Bearer | Corpo vazio; `200` com a nota em nova versão |
+| `DELETE /api/notes/{id}` | Bearer | `204`; move a nota para a lixeira. Não exige confirmação |
+| `GET /api/trash?page=0&size=30` | Bearer | `200` com `{items,page,size,hasNext}` |
+| `POST /api/trash/notes/{id}/restore` | Bearer | `200` com a nota |
+| `DELETE /api/trash/notes/{id}` | Bearer; `X-Confirm-Delete: {id}` se no-stress | `204`; exclusão definitiva da nota e dos arquivos vinculados |
 | `GET /api/folders?page=0&size=30&parentId=<UUID>` | Bearer | `200` com `{items,page,size,hasNext}`; lista raízes sem `parentId` ou filhos diretos com ele |
 | `POST /api/folders` | Bearer | `{name,parentId?,color?,icon?}`; `201` com a pasta e `Location: /api/folders/{id}` |
 | `GET /api/folders/{id}` | Bearer | `200` com a pasta |
@@ -47,7 +51,13 @@ Para Google, obtenha um nonce e inclua-o no ID token assinado enviado ao backend
 
 No POST envie `Content-Type: application/json` e `{"content":"..."}`. O conteúdo deve ser uma string JSON, é preservado como recebido, deve conter algum caractere diferente de espaço em branco e ter no máximo 10.000 unidades UTF-16. JSON inválido, UUID fora do formato canônico ou conteúdo ausente, não textual, em branco ou longo demais retorna `400`; mídia diferente de JSON retorna `415`. Sem credencial válida, as rotas de notas retornam `401`; UUID válido inexistente ou pertencente a outro usuário retorna `404`. O identificador é gerado pelo servidor.
 
-Datas são strings ISO-8601 em UTC com precisão de microssegundos. `version` começa em 1 e cresce a cada edição ou restauração; números nunca são reutilizados. `PUT` aplica as mesmas validações do `POST` (`400`, `415`), é idempotente para conteúdo idêntico, e vale a última escrita. São mantidas as `reader.notes.versions.max-history` versões anteriores mais recentes (padrão 50); versões rotacionadas retornam `404`, e a rotação nunca pede confirmação. A listagem mostra só essas versões anteriores, da mais nova para a mais antiga, com paginação base zero, tamanho padrão 30 e máximo 100. `GET` de `{version}` devolve o conteúdo daquela versão; o número da versão atual devolve o conteúdo atual, com `createdAt` igual ao `updatedAt` da nota. `{version}` deve ser inteiro positivo, senão `400`. Restaurar grava o conteúdo escolhido como nova versão e não reescreve linhas do histórico. Restaurar a versão atual responde `200` sem criar versão. Edição e histórico estão disponíveis só no modo de produto.
+Datas são strings ISO-8601 em UTC com precisão de microssegundos. `version` começa em 1 e cresce a cada edição ou restauração; números nunca são reutilizados. `PUT` aplica as mesmas validações do `POST` (`400`, `415`), é idempotente para conteúdo idêntico, e vale a última escrita. São mantidas as `reader.notes.versions.max-history` versões anteriores mais recentes (padrão 50); versões rotacionadas retornam `404`, e a rotação nunca pede confirmação. A listagem mostra só essas versões anteriores, da mais nova para a mais antiga, com paginação base zero, tamanho padrão 30 e máximo 100. `GET` de `{version}` devolve o conteúdo daquela versão; o número da versão atual devolve o conteúdo atual, com `createdAt` igual ao `updatedAt` da nota. `{version}` deve ser inteiro positivo, senão `400`. Restaurar grava o conteúdo escolhido como nova versão e não reescreve linhas do histórico. Restaurar a versão atual responde `200` sem criar versão. Edição e histórico estão disponíveis só no modo de produto. Nota na lixeira retorna `404` em todas as rotas de `/api/notes`; um segundo `DELETE` retorna `404`.
+
+## Lixeira de notas
+
+`DELETE /api/notes/{id}` move a nota para a lixeira e devolve `204`. A listagem traz as notas da conta, mais recentes primeiro (`deletedAt DESC`, depois `id`), com a mesma paginação das pastas. Cada item é `{type:"NOTE",id,deletedAt,purgeAt,name,content}`: `name` é `null` e `content` é o texto da nota. `purgeAt` é `deletedAt` mais `reader.trash.retention-days` (padrão 30).
+
+Restaurar devolve a nota com conteúdo, datas, histórico e vínculos de arquivos. A exclusão definitiva, com a mesma confirmação de `DELETE /api/files/{id}`, apaga a nota, o histórico e os arquivos com o mesmo `noteId`, e libera a cota deles no mesmo commit. Arquivos ligados apenas por `sourceId` são mantidos e passam a `sourceId: null`. Enquanto a nota está na lixeira, esses arquivos continuam acessíveis, contam na cota e aparecem em `GET /api/files?noteId=` (`200`), mas vincular um arquivo novo a ela retorna `404`.
 
 Chaves JSON repetidas são rejeitadas com `400`; campos adicionais únicos são ignorados. Conteúdo com U+0000 ou unidades substitutas UTF-16 isoladas retorna `400`; pares válidos, como emojis, são preservados. Detalhes e componentes de saúde não são retornados. Health é o único endpoint Actuator exposto; descoberta está desativada e `/actuator`, `/actuator/info` e `/actuator/metrics` não estão disponíveis. A aplicação liga em `127.0.0.1` por padrão.
 
@@ -91,7 +101,7 @@ Verifique serialização, validação de entrada, códigos HTTP, autorização e
 
 ## Arquivos privados
 
-Com `reader.files.enabled=true` no modo de produto, todos os caminhos abaixo exigem Bearer. O identificador é UUID gerado pelo servidor. Metadados contêm `id, category, mediaType, size, sha256, sourceId, noteId, state`. O campo opcional `sourceId` referencia outro arquivo da conta e passa a `null` se a origem for excluída. O campo opcional `noteId` referencia uma nota de produto da mesma conta e passa a `null` se a nota for excluída, mantendo o arquivo, o acesso do dono e a cota. Capa e miniatura são arquivos enviados pelo cliente.
+Com `reader.files.enabled=true` no modo de produto, todos os caminhos abaixo exigem Bearer. O identificador é UUID gerado pelo servidor. Metadados contêm `id, category, mediaType, size, sha256, sourceId, noteId, state`. O campo opcional `sourceId` referencia outro arquivo da conta e passa a `null` se a origem for excluída. O campo opcional `noteId` referencia uma nota de produto da mesma conta. Enquanto a nota está na lixeira, o arquivo continua acessível, conta na cota e aparece no filtro `noteId` (`200`), mas a reserva de arquivo novo com essa nota retorna `404`. Quando a nota é excluída em definitivo, os arquivos com esse `noteId` são excluídos como em `DELETE /api/files/{id}`, inclusive reservas PENDING e FINALIZING; uma conclusão em andamento retorna `404`, e o filtro passa a retornar `404`. Arquivos ligados apenas por `sourceId` são mantidos e passam a `sourceId: null`. Capa e miniatura são arquivos enviados pelo cliente.
 
 | Método e caminho | Entrada e resultado |
 | --- | --- |

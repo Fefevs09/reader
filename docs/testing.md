@@ -6,7 +6,7 @@
 
 `NotesIntegrationTest` inicia aplicações em portas aleatórias usando um arquivo H2 em diretório temporário. Exercita criação e consulta, validação, autenticação, isolamento entre usuários, alteração de senha, reinício e health sem credencial. Execute `./mvnw -Dtest=NotesIntegrationTest test`; `./mvnw clean verify` executa a suíte completa.
 
-`NoteLifecycleTest` exercita, em H2, o JSON com datas e `version`, a edição, o histórico, a rotação com `reader.notes.versions.max-history=2`, a leitura e a restauração de versões, a rejeição de limite inválido na inicialização e a ausência de edição no perfil legado. `PostgresNotesIT` repete o fluxo de produto e o legado. `SchemaMigrationTest` e `PostgresNotesIT` conferem que notas anteriores à V11 permanecem com `version` 1 e datas preenchidas.
+`NoteLifecycleTest` exercita, em H2, o JSON com datas e `version`, a edição, o histórico, a rotação com `reader.notes.versions.max-history=2`, a leitura e a restauração de versões, a lixeira de notas, a rejeição de limite inválido na inicialização e a ausência de edição no perfil legado. `PostgresNotesIT` repete o fluxo de produto e o legado. `SchemaMigrationTest` e `PostgresNotesIT` conferem que notas anteriores à V11 permanecem com `version` 1 e datas preenchidas.
 
 `DefaultDatabaseDirectoryTest` comprova criação privada e recusa sem alteração de um diretório permissivo em sistemas POSIX. `LocalAccountConfigurationTest` cobre nome de usuário PostgreSQL incompatível com U+0000. `NotesIntegrationTest` verifica Problem Details nos erros `400`, `401`, `404`, `405`, `406`, `415` e `500`, além dos cabeçalhos `WWW-Authenticate`, `Allow` e `Accept` quando aplicáveis.
 

@@ -31,7 +31,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -130,13 +129,7 @@ final class FilesController {
 			description = "UUID do arquivo. Obrigatório quando noStressMode está ligado.", schema = @Schema(type = "string")))
 	void delete(Authentication auth, @PathVariable UUID id, @RequestHeader(value = "X-Confirm-Delete", required = false) String confirmation) {
 		UUID owner = owner(auth);
-		List<Boolean> modes = jdbc.query("SELECT no_stress_mode FROM reader_users WHERE id=?", (rs, n) -> rs.getBoolean(1), owner);
-		if (modes.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-		if (confirmation == null) {
-			if (Boolean.TRUE.equals(modes.getFirst())) throw new ResponseStatusException(HttpStatus.PRECONDITION_REQUIRED);
-		} else if (!id.toString().equalsIgnoreCase(confirmation)) {
-			throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED);
-		}
+		DeleteConfirmation.require(jdbc, owner, id, confirmation);
 		files.remove(owner, id);
 	}
 	@ApiResponse(responseCode = "404", description = "Recurso ausente ou de outra conta", content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))

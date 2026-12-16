@@ -67,7 +67,7 @@ final class FileCatalog {
 	Entry reserve(UUID owner, Metadata m, String stage, Instant expiry, Instant lease) {
 		return tx.execute(s -> {
 			if (!lock(owner)) throw error(HttpStatus.NOT_FOUND);
-			if (m.noteId() != null && jdbc.queryForList("SELECT id FROM notes WHERE id=? AND owner_user_id=? FOR UPDATE", UUID.class, m.noteId(), owner).isEmpty()) {
+			if (m.noteId() != null && jdbc.queryForList("SELECT id FROM notes WHERE id=? AND owner_user_id=? AND deleted_at IS NULL FOR UPDATE", UUID.class, m.noteId(), owner).isEmpty()) {
 				throw error(HttpStatus.NOT_FOUND);
 			}
 			if (m.sourceId() != null) {
@@ -114,6 +114,9 @@ final class FileCatalog {
 		jdbc.update("DELETE FROM reader_files WHERE id=?", row.file().id());
 	}
 	// Caller holds the owner lock even when the S3 integration is disabled.
+	static void retireNote(JdbcTemplate jdbc, UUID owner, UUID noteId) {
+		jdbc.query("SELECT * FROM reader_files WHERE owner_id=? AND note_id=?", ROW, owner, noteId).forEach(row -> retire(jdbc, row));
+	}
 	static void retireAccount(JdbcTemplate jdbc, UUID owner) {
 		jdbc.query("SELECT * FROM reader_files WHERE owner_id=?", ROW, owner).forEach(row -> retire(jdbc, row));
 	}

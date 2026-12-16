@@ -45,6 +45,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.web.server.ResponseStatusException;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.containers.wait.strategy.WaitAllStrategy;
@@ -145,7 +146,7 @@ class FileStorageIntegrationTest {
 				writeFailureAndRecovery(proxy, storage, client, db, id, data, jpeg, pdf, activeBytes);
 				UUID accountNote = UUID.randomUUID();
 				db.update("INSERT INTO notes(id, owner_user_id, content) VALUES (?, ?, ?)", accountNote, owner, "account note");
-				UUID accountLinkedId = verifyNoteLinks(owner, other, id, accountNote, files, storage, db, data, pdf);
+				UUID accountLinkedId = verifyNoteLinks(owner, other, id, accountNote, files, storage, client, db, data, pdf);
 				verifyQueryValidation(id, accountNote, data, sha);
 				verifyOpenApiSchemas(apiDoc, id, accountLinkedId, accountNote, data, sha);
 				verifyDeleteConfirmation(upload);
@@ -348,7 +349,7 @@ class FileStorageIntegrationTest {
 		assertEquals(activeBytes, json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong());
 	}
 	private UUID verifyNoteLinks(UUID owner, UUID other, UUID unlinkedId, UUID accountNote, FileCatalog files,
-			FileStorage storage, JdbcTemplate db, byte[] data, byte[] pdf) throws Exception {
+			FileStorage storage, S3Client client, JdbcTemplate db, byte[] data, byte[] pdf) throws Exception {
 		UUID noteA = UUID.randomUUID(), noteB = UUID.randomUUID(), emptyNote = UUID.randomUUID();
 		UUID foreignNote = UUID.randomUUID(), legacyNote = UUID.randomUUID(), missingNote = UUID.randomUUID();
 		db.update("INSERT INTO notes(id, owner_user_id, content) VALUES (?, ?, ?)", noteA, owner, "note A");
@@ -402,21 +403,49 @@ class FileStorageIntegrationTest {
 		UUID omittedNoteChild = verifyRoundTrip(FileStorage.Category.THUMBNAIL, "image/png", data, noteADirect, null, true);
 		UUID fromUnlinkedSource = verifyRoundTrip(FileStorage.Category.THUMBNAIL, "image/png", data, unlinkedId, noteA, true);
 
-		// Deleting noteA keeps files, owner access, and quota intact, clearing noteId to null.
-		long quotaBeforeNoteDelete = json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong();
-		db.update("DELETE FROM notes WHERE id=? AND owner_user_id=?", noteA, owner);
-		assertEquals(404, send(req("?noteId=" + noteA, token).GET()).statusCode());
-		for (UUID preserved : List.of(noteADirect, noteAUpload, sameNoteChild, fromUnlinkedSource)) {
-			assertTrue(json(send(req("/" + preserved, token).GET()), 200).path("noteId").isNull());
-		}
+		long quotaBeforeTrash = json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong();
+		assertEquals(204, noteRequest("DELETE", "/notes/" + noteA, null).statusCode());
+		var trashedList = json(send(req("?noteId=" + noteA, token).GET()), 200);
+		assertEquals(List.of(noteADirect, noteAUpload, sameNoteChild, fromUnlinkedSource).stream().map(UUID::toString).sorted().toList(),
+				trashedList.valueStream().map(n -> n.path("id").asText()).sorted().toList());
+		assertEquals(200, send(req("/" + noteADirect, token).GET()).statusCode());
 		verifyContentAndSignedGet("/" + noteADirect, "image/png", data);
-		verifyContentAndSignedGet("/" + noteAUpload, "application/pdf", pdf);
-		assertEquals(quotaBeforeNoteDelete, json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong());
+		assertEquals(200, post("/" + noteADirect + "/download-url", "").statusCode());
+		assertEquals(quotaBeforeTrash, json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong());
+		assertEquals(404, post("/uploads", JSON.writeValueAsString(
+				new FileStorage.Upload(FileStorage.Category.COVER, "image/png", data.length, sha, null, noteA))).statusCode());
+		assertEquals(200, noteRequest("POST", "/trash/notes/" + noteA + "/restore", null).statusCode());
+		UUID restoredLink = verifyRoundTrip(FileStorage.Category.COVER, "image/png", data, null, noteA, false);
+		assertEquals(204, send(deleteFile("/" + restoredLink, token)).statusCode());
+		assertEquals(quotaBeforeTrash, json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong());
 
-		// Deleting noteB while a direct upload is FINALIZING preserves the upload to READY with noteId=null.
+		long retiredBytes = (long) data.length * 3 + pdf.length;
+		assertEquals(204, noteRequest("DELETE", "/notes/" + noteA, null).statusCode());
+		assertEquals(204, noteRequest("DELETE", "/trash/notes/" + noteA, noteA.toString()).statusCode());
+		for (UUID retired : List.of(noteADirect, noteAUpload, sameNoteChild, fromUnlinkedSource)) {
+			assertEquals(404, send(req("/" + retired, token).GET()).statusCode());
+			assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM file_deletions WHERE object_key=?", Integer.class, "reader/files/final/" + retired));
+		}
+		assertEquals(quotaBeforeTrash - retiredBytes, json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong());
+		assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM reader_files WHERE note_id IS NULL AND id IN (?,?,?,?)", Integer.class,
+				noteADirect, noteAUpload, sameNoteChild, fromUnlinkedSource));
+		JsonNode keptChild = json(send(req("/" + omittedNoteChild, token).GET()), 200);
+		assertTrue(keptChild.path("sourceId").isNull());
+		assertEquals(data.length, keptChild.path("size").asLong());
+		verifyContentAndSignedGet("/" + omittedNoteChild, "image/png", data);
+		for (UUID retired : List.of(noteADirect, noteAUpload, sameNoteChild, fromUnlinkedSource)) {
+			db.update("UPDATE file_deletions SET delete_after=CURRENT_TIMESTAMP WHERE object_key=?", "reader/files/final/" + retired);
+		}
+		storage.clean();
+		for (UUID retired : List.of(noteADirect, noteAUpload, sameNoteChild, fromUnlinkedSource)) {
+			assertEquals(404, assertThrows(S3Exception.class, () -> client.headObject(r -> r.bucket(BUCKET).key("reader/files/final/" + retired))).statusCode());
+		}
+
 		var finalizingSpec = new FileStorage.Upload(FileStorage.Category.IMAGE, "image/png", data.length, sha, null, noteB);
 		var reading = new CountDownLatch(1);
 		UUID finalizingId;
+		Instant lease;
+		long quotaBeforeFinalizing = json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong();
 		try (var pipe = new PipedOutputStream(); var input = new PipedInputStream(pipe) {
 			@Override public byte[] readNBytes(int size) throws IOException {
 				reading.countDown();
@@ -429,24 +458,41 @@ class FileStorageIntegrationTest {
 			});
 			assertTrue(reading.await(10, TimeUnit.SECONDS));
 			finalizingId = db.queryForObject("SELECT id FROM reader_files WHERE state='FINALIZING' AND note_id=?", UUID.class, noteB);
-			db.update("DELETE FROM notes WHERE id=? AND owner_user_id=?", noteB, owner);
-			assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM reader_files WHERE id=? AND state='FINALIZING' AND note_id IS NULL",
-					Integer.class, finalizingId));
+			lease = db.queryForObject("SELECT lease_until FROM reader_files WHERE id=?", Timestamp.class, finalizingId).toInstant();
+			assertEquals(204, noteRequest("DELETE", "/notes/" + noteB, null).statusCode());
+			assertEquals(204, noteRequest("DELETE", "/trash/notes/" + noteB, noteB.toString()).statusCode());
 			pipe.write(data);
 			pipe.close();
-			var finished = active.get(10, TimeUnit.SECONDS);
-			assertEquals("READY", finished.state());
-			assertTrue(finished.noteId() == null);
+			var failure = assertThrows(java.util.concurrent.ExecutionException.class, () -> active.get(10, TimeUnit.SECONDS));
+			assertEquals(404, ((ResponseStatusException) failure.getCause()).getStatusCode().value());
 		}
-		verifyContentAndSignedGet("/" + finalizingId, "image/png", data);
-		assertTrue(json(send(req("/" + noteBFile, token).GET()), 200).path("noteId").isNull());
-		assertEquals(quotaBeforeNoteDelete + data.length, json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong());
+		assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM reader_files WHERE id IN (?,?)", Integer.class, finalizingId, noteBFile));
+		assertEquals(quotaBeforeFinalizing - data.length, json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong());
+		assertEquals(lease.plusSeconds(300), db.queryForObject("SELECT delete_after FROM file_deletions WHERE object_key=?", Timestamp.class,
+				"reader/files/final/" + finalizingId).toInstant());
+		db.update("UPDATE file_deletions SET delete_after=CURRENT_TIMESTAMP WHERE object_key=?", "reader/files/final/" + finalizingId);
+		storage.clean();
+		assertEquals(404, assertThrows(S3Exception.class, () -> client.headObject(r -> r.bucket(BUCKET).key("reader/files/final/" + finalizingId))).statusCode());
 
-		for (UUID temporary : List.of(noteADirect, noteAUpload, noteBFile, sameNoteChild, omittedNoteChild, fromUnlinkedSource, finalizingId)) {
-			assertEquals(204, send(deleteFile("/" + temporary, token)).statusCode());
-		}
+		UUID pendingNote = UUID.randomUUID();
+		db.update("INSERT INTO notes(id, owner_user_id, content) VALUES (?, ?, ?)", pendingNote, owner, "pending");
+		var pending = json(post("/uploads", JSON.writeValueAsString(
+				new FileStorage.Upload(FileStorage.Category.COVER, "image/png", data.length, sha, null, pendingNote))), 201);
+		Instant expiry = db.queryForObject("SELECT expires_at FROM reader_files WHERE id=?", Timestamp.class, UUID.fromString(pending.path("id").asText())).toInstant();
+		assertEquals(204, noteRequest("DELETE", "/notes/" + pendingNote, null).statusCode());
+		assertEquals(204, noteRequest("DELETE", "/trash/notes/" + pendingNote, pendingNote.toString()).statusCode());
+		assertEquals(404, post("/" + pending.path("id").asText() + "/complete", "").statusCode());
+		assertEquals(expiry.plusSeconds(300), db.queryForObject("SELECT delete_after FROM file_deletions WHERE object_key=?", Timestamp.class,
+				"reader/files/stage/" + pending.path("id").asText()).toInstant());
+
+		assertEquals(204, send(deleteFile("/" + omittedNoteChild, token)).statusCode());
 		storage.clean();
 		return accountLinked;
+	}
+	private HttpResponse<String> noteRequest(String method, String path, String confirm) throws Exception {
+		var builder = HttpRequest.newBuilder(URI.create(base.replace("/files", path))).header("Authorization", "Bearer " + token);
+		if (confirm != null) builder.header("X-Confirm-Delete", confirm);
+		return send(builder.method(method, HttpRequest.BodyPublishers.noBody()));
 	}
 	private void verifyReserveNoteDeleteRace(UUID owner, FileStorage storage, JdbcTemplate db, byte[] data) throws Exception {
 		List<String> baselineDeletions = db.queryForList("SELECT object_key FROM file_deletions", String.class);
@@ -455,7 +501,6 @@ class FileStorageIntegrationTest {
 		var pool = Executors.newFixedThreadPool(2);
 		try {
 			for (int i = 0; i < 12; i++) {
-				int deletionsBefore = db.queryForObject("SELECT COUNT(*) FROM file_deletions", Integer.class);
 				UUID raceNote = UUID.randomUUID();
 				db.update("INSERT INTO notes(id, owner_user_id, content) VALUES (?, ?, ?)", raceNote, owner, "race-" + i);
 				var barrier = new java.util.concurrent.CyclicBarrier(2);
@@ -472,7 +517,9 @@ class FileStorageIntegrationTest {
 				});
 				var deleteTask = pool.submit(() -> {
 					barrier.await(10, TimeUnit.SECONDS);
-					return db.update("DELETE FROM notes WHERE id=? AND owner_user_id=?", raceNote, owner);
+					int trashed = noteRequest("DELETE", "/notes/" + raceNote, null).statusCode();
+					int purged = noteRequest("DELETE", "/trash/notes/" + raceNote, raceNote.toString()).statusCode();
+					return trashed == 204 && purged == 204 ? 1 : 0;
 				});
 				HttpResponse<String> res = reserveTask.get(15, TimeUnit.SECONDS);
 				assertEquals(1, deleteTask.get(15, TimeUnit.SECONDS));
@@ -482,12 +529,10 @@ class FileStorageIntegrationTest {
 				assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM reader_files WHERE note_id=?", Integer.class, raceNote));
 				if (status == 201) {
 					UUID fileId = UUID.fromString(JSON.readTree(res.body()).path("id").asText());
-					assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM reader_files WHERE id=? AND note_id IS NULL", Integer.class, fileId));
-					if (direct) verifyContentAndSignedGet("/" + fileId, "image/png", data);
-					assertEquals(204, send(deleteFile("/" + fileId, token)).statusCode());
+					assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM reader_files WHERE id=?", Integer.class, fileId));
+					assertTrue(db.queryForObject("SELECT COUNT(*) FROM file_deletions WHERE object_key=?", Integer.class, "reader/files/final/" + fileId) >= 1);
 				} else {
 					assertEquals(baselineFiles, db.queryForObject("SELECT COUNT(*) FROM reader_files", Integer.class));
-					assertEquals(deletionsBefore, db.queryForObject("SELECT COUNT(*) FROM file_deletions", Integer.class));
 				}
 			}
 		} finally {

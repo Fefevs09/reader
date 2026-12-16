@@ -125,7 +125,7 @@ final class NotesController {
 	}
 
 	private NoteResponse requireProduct(UUID owner, UUID id) {
-		return require("SELECT id, content, created_at, updated_at, version FROM notes WHERE owner_user_id = ? AND id = ?", owner, id);
+		return require("SELECT id, content, created_at, updated_at, version FROM notes WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL", owner, id);
 	}
 
 	private NoteResponse requireLegacy(String owner, UUID id) {
