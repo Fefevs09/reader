@@ -68,14 +68,7 @@ final class NotesController {
 		if (jdbc.query("SELECT id FROM reader_users WHERE id=? FOR UPDATE", (rs, row) -> rs.getObject(1, UUID.class), owner).isEmpty()) {
 			throw new ResponseStatusException(HttpStatus.NOT_FOUND);
 		}
-		Runnable hook = afterAccountLock;
-		if (hook != null) {
-			afterAccountLock = null;
-			hook.run();
-		}
 	}
-
-	static volatile Runnable afterAccountLock;
 
 	static Instant now() {
 		return Instant.now().truncatedTo(ChronoUnit.MICROS);

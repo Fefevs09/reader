@@ -392,11 +392,11 @@ final class NoteLifecycleAssertions {
 		assertEquals(200, request(port, "PATCH", "/api/me", "{\"noStressMode\":true}", bearer(token), "application/json", null).statusCode());
 		UUID locked = note(port, token, "locked");
 		trash(port, token, locked);
-		NotesController.afterAccountLock = () -> jdbc.update("UPDATE reader_users SET no_stress_mode=FALSE WHERE id=?", user);
+		AccountLockBoundaryOverride.flipOwner.set(user);
 		try {
 			assertEquals(204, request(port, "DELETE", "/api/trash", null, bearer(token), null, null).statusCode());
 		} finally {
-			NotesController.afterAccountLock = null;
+			AccountLockBoundaryOverride.flipOwner.set(null);
 		}
 		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=?", Integer.class, locked));
 

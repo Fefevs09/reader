@@ -50,6 +50,11 @@ final class TrashStore {
 		return millis;
 	}
 
+	static long purgeInitialDelay(long millis) {
+		if (millis < 1000) throw new IllegalArgumentException("reader.trash.purge-initial-delay-ms must be at least 1000");
+		return millis;
+	}
+
 	record Issued(String token, int count) {}
 
 	/** Caller holds the account lock. The raw token is returned and only its SHA-256 digest is stored. */

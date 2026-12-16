@@ -1,8 +1,14 @@
 package dev.reader;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
@@ -56,6 +62,7 @@ class NoteLifecycleTest {
 				{"reader.trash.retention-days", "0"},
 				{"reader.trash.retention-days", "3651"},
 				{"reader.trash.purge-ms", "999"},
+				{"reader.trash.purge-initial-delay-ms", "999"},
 				{"reader.trash.empty-token-seconds", "0"},
 				{"reader.trash.empty-token-seconds", "3601"}}) {
 			ConfigurableApplicationContext app = null;
@@ -73,6 +80,32 @@ class NoteLifecycleTest {
 		}
 	}
 
+	@Test
+	void firstPurgeRunsAfterInitialDelayRatherThanPurgeInterval() throws Exception {
+		try (var app = start(Map.of(
+				"server.port", "0",
+				"spring.datasource.url", "jdbc:h2:mem:purge-delay",
+				"reader.trash.purge-initial-delay-ms", "1000",
+				"reader.trash.purge-ms", "120000"))) {
+			var jdbc = app.getBean(JdbcTemplate.class);
+			UUID user = UUID.randomUUID();
+			UUID note = UUID.randomUUID();
+			jdbc.update("INSERT INTO reader_users (id,email,email_verified) VALUES (?,?,?)", user, "purge-delay@example.test", true);
+			jdbc.update("INSERT INTO notes (id,owner_user_id,content,deleted_at,trash_seq) VALUES (?,?,?,?,?)",
+					note, user, "expired", Timestamp.from(Instant.now().minus(31, ChronoUnit.DAYS)), 1L);
+			Thread.sleep(250);
+			assertEquals(1, count(jdbc, note));
+			long started = System.nanoTime();
+			while (System.nanoTime() - started < TimeUnit.SECONDS.toNanos(8) && count(jdbc, note) == 1) Thread.sleep(100);
+			assertEquals(0, count(jdbc, note));
+			assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 30_000);
+		}
+	}
+
+	private static int count(JdbcTemplate jdbc, UUID note) {
+		return jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=?", Integer.class, note);
+	}
+
 	private static boolean causedByHistoryLimit(Throwable error) {
 		return causedBy(error, "reader.notes.versions.max-history");
 	}
@@ -87,7 +120,9 @@ class NoteLifecycleTest {
 	private static ConfigurableApplicationContext start(Map<String, Object> properties, String... profiles) {
 		var builder = new SpringApplicationBuilder(ReaderApplication.class);
 		if (profiles.length > 0) builder.profiles(profiles);
-		return builder.initializers(context -> context.getEnvironment().getPropertySources()
-				.addFirst(new MapPropertySource("note-lifecycle", properties))).run();
+		return builder.initializers(context -> {
+			context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("note-lifecycle", properties));
+			AccountLockBoundaryOverride.install(context);
+		}).run();
 	}
 }

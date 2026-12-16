@@ -25,15 +25,17 @@ final class TrashPurge {
 	TrashPurge(JdbcTemplate jdbc, TransactionTemplate transactions,
 			@Value("${reader.trash.retention-days:30}") int retentionDays,
 			@Value("${reader.trash.purge-ms:3600000}") long purgeMs,
+			@Value("${reader.trash.purge-initial-delay-ms:60000}") long initialDelayMs,
 			@Value("${reader.trash.empty-token-seconds:300}") int emptyTokenSeconds) {
 		this.jdbc = jdbc;
 		this.transactions = transactions;
 		this.retentionDays = TrashStore.retentionDays(retentionDays);
 		TrashStore.purgeInterval(purgeMs);
+		TrashStore.purgeInitialDelay(initialDelayMs);
 		TrashStore.emptyTokenSeconds(emptyTokenSeconds);
 	}
 
-	@Scheduled(initialDelayString = "${reader.trash.purge-ms:3600000}", fixedDelayString = "${reader.trash.purge-ms:3600000}")
+	@Scheduled(initialDelayString = "${reader.trash.purge-initial-delay-ms:60000}", fixedDelayString = "${reader.trash.purge-ms:3600000}")
 	void purge() {
 		Timestamp cutoff = Timestamp.from(NotesController.now().minus(retentionDays, ChronoUnit.DAYS));
 		List<Item> items = jdbc.query("SELECT owner_user_id, id, kind FROM ("

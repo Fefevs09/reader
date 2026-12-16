@@ -40,14 +40,17 @@ final class NoteTrashController {
 	private final TransactionTemplate transactions;
 	private final int retentionDays;
 	private final int emptyTokenSeconds;
+	private final AccountLockBoundary afterLock;
 
 	NoteTrashController(JdbcTemplate jdbc, TransactionTemplate transactions,
 			@Value("${reader.trash.retention-days:30}") int retentionDays,
-			@Value("${reader.trash.empty-token-seconds:300}") int emptyTokenSeconds) {
+			@Value("${reader.trash.empty-token-seconds:300}") int emptyTokenSeconds,
+			AccountLockBoundary afterLock) {
 		this.jdbc = jdbc;
 		this.transactions = transactions;
 		this.retentionDays = TrashStore.retentionDays(retentionDays);
 		this.emptyTokenSeconds = TrashStore.emptyTokenSeconds(emptyTokenSeconds);
+		this.afterLock = afterLock;
 	}
 
 	record TrashItem(@Schema(requiredMode = Schema.RequiredMode.REQUIRED) String type,
@@ -181,6 +184,7 @@ final class NoteTrashController {
 		UUID owner = userId(auth);
 		transactions.executeWithoutResult(status -> {
 			NotesController.lockAccount(jdbc, owner);
+			afterLock.afterLock(jdbc, owner);
 			if (confirmation == null) {
 				if (noStress(owner)) throw new ResponseStatusException(HttpStatus.PRECONDITION_REQUIRED);
 				TrashStore.empty(jdbc, owner, null);
