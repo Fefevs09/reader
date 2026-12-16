@@ -1,6 +1,7 @@
 package dev.reader;
 
 import java.net.URI;
+import java.sql.Timestamp;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -94,12 +95,12 @@ final class FoldersController {
 			long offset = (long) query.page() * query.size();
 			List<FolderResponse> rows;
 			if (query.parentId() == null) {
-				rows = jdbc.query("SELECT id,name,parent_id,color,icon,sort_position FROM folders WHERE owner_user_id=? AND parent_id IS NULL ORDER BY sort_position,id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+				rows = jdbc.query("SELECT id,name,parent_id,color,icon,sort_position FROM folders WHERE owner_user_id=? AND parent_id IS NULL AND deleted_at IS NULL ORDER BY sort_position,id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
 					(rs, row) -> response(mapFolder(rs, row)), owner, offset, query.size() + 1);
 			} else {
 				List<ParentPageRow> result = jdbc.query("SELECT parent.id AS verified_parent_id, child.id AS child_id, child.name AS child_name, child.parent_id AS child_parent_id, child.color AS child_color, child.icon AS child_icon, child.sort_position AS child_position "
-						+ "FROM folders parent LEFT JOIN (SELECT id,name,parent_id,color,icon,sort_position FROM folders WHERE owner_user_id=? AND parent_id=? ORDER BY sort_position,id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY) child ON TRUE "
-						+ "WHERE parent.owner_user_id=? AND parent.id=? ORDER BY child.sort_position,child.id",
+						+ "FROM folders parent LEFT JOIN (SELECT id,name,parent_id,color,icon,sort_position FROM folders WHERE owner_user_id=? AND parent_id=? AND deleted_at IS NULL ORDER BY sort_position,id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY) child ON TRUE "
+						+ "WHERE parent.owner_user_id=? AND parent.id=? AND parent.deleted_at IS NULL ORDER BY child.sort_position,child.id",
 					(rs, row) -> new ParentPageRow(
 							rs.getObject("child_id", UUID.class) == null ? null : new Folder(rs.getObject("child_id", UUID.class), rs.getString("child_name"), rs.getObject("child_parent_id", UUID.class), rs.getString("child_color"), rs.getString("child_icon"), rs.getInt("child_position"))),
 					owner, query.parentId(), offset, query.size() + 1, owner, query.parentId());
@@ -122,7 +123,7 @@ final class FoldersController {
 	@GetMapping(value = "/{id}", produces = MediaType.APPLICATION_JSON_VALUE)
 	FolderResponse get(@PathVariable String id, Authentication auth) {
 		UUID owner = userId(auth), folderId = parseId(id);
-		List<Folder> rows = jdbc.query("SELECT id,name,parent_id,color,icon,sort_position FROM folders WHERE owner_user_id=? AND id=?", this::mapFolder, owner, folderId);
+		List<Folder> rows = jdbc.query("SELECT id,name,parent_id,color,icon,sort_position FROM folders WHERE owner_user_id=? AND id=? AND deleted_at IS NULL", this::mapFolder, owner, folderId);
 		return rows.stream().findFirst().map(FoldersController::response).orElseThrow(FoldersController::notFound);
 	}
 
@@ -199,7 +200,7 @@ final class FoldersController {
 				requireFolder(owner, destination);
 				if (folder.equals(destination) || isDescendant(owner, folder, destination)) throw conflict();
 			}
-			jdbc.update("UPDATE folders SET sort_position=sort_position-1 WHERE owner_user_id=? AND " + parentPredicate(current.parentId()) + " AND sort_position>?", argsParent(owner, current.parentId(), current.position()));
+			jdbc.update("UPDATE folders SET sort_position=sort_position-1 WHERE owner_user_id=? AND deleted_at IS NULL AND " + parentPredicate(current.parentId()) + " AND sort_position>?", argsParent(owner, current.parentId(), current.position()));
 			int position = count(owner, destination);
 			jdbc.update("UPDATE folders SET parent_id=?,sort_position=? WHERE owner_user_id=? AND id=?", destination, position, owner, folder);
 			return new FolderResponse(folder, current.name(), destination, current.color(), current.icon(), position);
@@ -223,19 +224,18 @@ final class FoldersController {
 			Folder current = requireFolder(owner, folder);
 			int count = count(owner, current.parentId());
 			if (target < 0 || target >= count) throw badRequest();
-			if (target < current.position()) jdbc.update("UPDATE folders SET sort_position=sort_position+1 WHERE owner_user_id=? AND " + parentPredicate(current.parentId()) + " AND sort_position>=? AND sort_position<?", reorderArgs(owner, current.parentId(), target, current.position()));
-			else if (target > current.position()) jdbc.update("UPDATE folders SET sort_position=sort_position-1 WHERE owner_user_id=? AND " + parentPredicate(current.parentId()) + " AND sort_position>? AND sort_position<=?", reorderArgs(owner, current.parentId(), current.position(), target));
+			if (target < current.position()) jdbc.update("UPDATE folders SET sort_position=sort_position+1 WHERE owner_user_id=? AND deleted_at IS NULL AND " + parentPredicate(current.parentId()) + " AND sort_position>=? AND sort_position<?", reorderArgs(owner, current.parentId(), target, current.position()));
+			else if (target > current.position()) jdbc.update("UPDATE folders SET sort_position=sort_position-1 WHERE owner_user_id=? AND deleted_at IS NULL AND " + parentPredicate(current.parentId()) + " AND sort_position>? AND sort_position<=?", reorderArgs(owner, current.parentId(), current.position(), target));
 			jdbc.update("UPDATE folders SET sort_position=? WHERE owner_user_id=? AND id=?", target, owner, folder);
 			return new FolderResponse(folder, current.name(), current.parentId(), current.color(), current.icon(), target);
 		});
 	}
 
 	@Operation(responses = {
-			@ApiResponse(responseCode = "204", description = "Pasta excluída"),
+			@ApiResponse(responseCode = "204", description = "Pasta e subárvore ativa na lixeira"),
 			@ApiResponse(responseCode = "400", description = "UUID inválido", content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
 			@ApiResponse(responseCode = "401", description = "Autenticação necessária", headers = @Header(name = "WWW-Authenticate"), content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
 			@ApiResponse(responseCode = "404", description = "Pasta não encontrada", content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
-			@ApiResponse(responseCode = "409", description = "Pasta possui subpastas", content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
 			@ApiResponse(responseCode = "500", description = "Falha inesperada", content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class)))})
 	@DeleteMapping("/{id}")
 	ResponseEntity<Void> delete(@PathVariable String id, Authentication auth) {
@@ -243,17 +243,27 @@ final class FoldersController {
 		transactions.executeWithoutResult(status -> {
 			lockOwner(owner);
 			Folder current = requireFolder(owner, folder);
-			Boolean children = jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM folders WHERE owner_user_id=? AND parent_id=?)", Boolean.class, owner, folder);
-			if (Boolean.TRUE.equals(children)) throw conflict();
-			jdbc.update("DELETE FROM folders WHERE owner_user_id=? AND id=?", owner, folder);
-			jdbc.update("UPDATE folders SET sort_position=sort_position-1 WHERE owner_user_id=? AND " + parentPredicate(current.parentId()) + " AND sort_position>?", argsParent(owner, current.parentId(), current.position()));
+			if (jdbc.update("UPDATE reader_users SET trash_seq=trash_seq+1 WHERE id=?", owner) != 1) throw notFound();
+			Long seq = jdbc.queryForObject("SELECT trash_seq FROM reader_users WHERE id=?", Long.class, owner);
+			if (seq == null) throw notFound();
+			List<UUID> batch = activeSubtree(owner, folder);
+			if (batch.isEmpty()) throw notFound();
+			Timestamp deletedAt = Timestamp.from(NotesController.now());
+			for (UUID member : batch) {
+				if (jdbc.update("UPDATE folders SET deleted_at=?,trash_root_id=?,trash_seq=? WHERE owner_user_id=? AND id=? AND deleted_at IS NULL", deletedAt, folder, seq, owner, member) != 1) throw notFound();
+			}
+			jdbc.update("UPDATE folders SET sort_position=sort_position-1 WHERE owner_user_id=? AND deleted_at IS NULL AND " + parentPredicate(current.parentId()) + " AND sort_position>?", argsParent(owner, current.parentId(), current.position()));
 		});
 		return ResponseEntity.noContent().build();
 	}
 
 	@ExceptionHandler(FolderConflictException.class)
-	ResponseEntity<ProblemDetail> folderConflict() {
-		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "The folder operation conflicts with the current folder structure.");
+	ResponseEntity<ProblemDetail> folderConflict(FolderConflictException exception) {
+		return conflictResponse(exception);
+	}
+
+	static ResponseEntity<ProblemDetail> conflictResponse(FolderConflictException exception) {
+		ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, exception.getMessage());
 		problem.setType(URI.create("about:blank"));
 		return ResponseEntity.status(HttpStatus.CONFLICT).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(problem);
 	}
@@ -262,14 +272,19 @@ final class FoldersController {
 		return new Folder(rs.getObject("id", UUID.class), rs.getString("name"), rs.getObject("parent_id", UUID.class), rs.getString("color"), rs.getString("icon"), rs.getInt("sort_position"));
 	}
 	private Folder requireFolder(UUID owner, UUID id) {
-		List<Folder> rows = jdbc.query("SELECT id,name,parent_id,color,icon,sort_position FROM folders WHERE owner_user_id=? AND id=?", this::mapFolder, owner, id);
+		List<Folder> rows = jdbc.query("SELECT id,name,parent_id,color,icon,sort_position FROM folders WHERE owner_user_id=? AND id=? AND deleted_at IS NULL", this::mapFolder, owner, id);
 		return rows.stream().findFirst().orElseThrow(FoldersController::notFound);
+	}
+	private List<UUID> activeSubtree(UUID owner, UUID root) {
+		return jdbc.query("WITH RECURSIVE subtree(id) AS (SELECT id FROM folders WHERE owner_user_id=? AND id=? AND deleted_at IS NULL "
+				+ "UNION ALL SELECT child.id FROM folders child INNER JOIN subtree node ON child.parent_id=node.id WHERE child.owner_user_id=? AND child.deleted_at IS NULL) "
+				+ "SELECT id FROM subtree", (rs, row) -> rs.getObject(1, UUID.class), owner, root, owner);
 	}
 	private void lockOwner(UUID owner) {
 		if (jdbc.query("SELECT id FROM reader_users WHERE id=? FOR UPDATE", (rs, row) -> rs.getObject(1, UUID.class), owner).isEmpty()) throw notFound();
 	}
 	private int count(UUID owner, UUID parent) {
-		Integer value = jdbc.queryForObject("SELECT COUNT(*) FROM folders WHERE owner_user_id=? AND " + parentPredicate(parent), Integer.class, argsParent(owner, parent));
+		Integer value = jdbc.queryForObject("SELECT COUNT(*) FROM folders WHERE owner_user_id=? AND deleted_at IS NULL AND " + parentPredicate(parent), Integer.class, argsParent(owner, parent));
 		if (value == null) throw new IllegalStateException("Folder count query returned no result");
 		return value;
 	}
@@ -283,7 +298,7 @@ final class FoldersController {
 		Set<UUID> visited = new HashSet<>(); UUID cursor = candidate;
 		while (cursor != null && visited.add(cursor)) {
 			if (cursor.equals(ancestor)) return true;
-			List<UUID> parents = jdbc.query("SELECT parent_id FROM folders WHERE owner_user_id=? AND id=?", (rs, row) -> rs.getObject(1, UUID.class), owner, cursor);
+			List<UUID> parents = jdbc.query("SELECT parent_id FROM folders WHERE owner_user_id=? AND id=? AND deleted_at IS NULL", (rs, row) -> rs.getObject(1, UUID.class), owner, cursor);
 			cursor = parents.isEmpty() ? null : parents.getFirst();
 		}
 		if (cursor != null) throw conflict(); return false;
@@ -317,6 +332,10 @@ final class FoldersController {
 	private static boolean invalidUnicode(String text) { if (text.indexOf('\0') >= 0) return true; for (int i=0;i<text.length();i++) { char c=text.charAt(i); if (Character.isHighSurrogate(c)) { if (++i>=text.length()||!Character.isLowSurrogate(text.charAt(i))) return true; } else if (Character.isLowSurrogate(c)) return true; } return false; }
 	private static ResponseStatusException badRequest() { return new ResponseStatusException(HttpStatus.BAD_REQUEST); }
 	private static ResponseStatusException notFound() { return new ResponseStatusException(HttpStatus.NOT_FOUND); }
-	private static FolderConflictException conflict() { return new FolderConflictException(); }
-	private static final class FolderConflictException extends RuntimeException { private static final long serialVersionUID = 1L; }
+	private static FolderConflictException conflict() { return new FolderConflictException("The folder operation conflicts with the current folder structure."); }
+}
+
+final class FolderConflictException extends RuntimeException {
+	private static final long serialVersionUID = 1L;
+	FolderConflictException(String detail) { super(detail); }
 }

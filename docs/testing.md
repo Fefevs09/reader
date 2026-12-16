@@ -6,15 +6,17 @@
 
 `NotesIntegrationTest` inicia aplicações em portas aleatórias usando um arquivo H2 em diretório temporário. Exercita criação e consulta, validação, autenticação, isolamento entre usuários, alteração de senha, reinício e health sem credencial. Execute `./mvnw -Dtest=NotesIntegrationTest test`; `./mvnw clean verify` executa a suíte completa.
 
+`NoteLifecycleTest` exercita, em H2, o JSON com datas e `version`, a edição, o histórico, a rotação com `reader.notes.versions.max-history=2`, a leitura e a restauração de versões, a lixeira de notas, o token de esvaziamento, o expurgo com arquivos desligados, a rejeição de limite inválido na inicialização e a ausência de edição no perfil legado. `PostgresNotesIT` repete o fluxo de produto e o legado, e acrescenta as corridas do expurgo e do esvaziamento. `SchemaMigrationTest` e `PostgresNotesIT` conferem que notas anteriores à V11 permanecem com `version` 1 e datas preenchidas.
+
 `DefaultDatabaseDirectoryTest` comprova criação privada e recusa sem alteração de um diretório permissivo em sistemas POSIX. `LocalAccountConfigurationTest` cobre nome de usuário PostgreSQL incompatível com U+0000. `NotesIntegrationTest` verifica Problem Details nos erros `400`, `401`, `404`, `405`, `406`, `415` e `500`, além dos cabeçalhos `WWW-Authenticate`, `Allow` e `Accept` quando aplicáveis.
 
 `DocsIntegrationTest` exercita a documentação opt-in e sua autenticação; `SafeLoggingTest` verifica ausência de mensagens e causas de exceções nos logs. `ArchitectureTest`, Checkstyle e SpotBugs participam do `verify`. Com Docker, `./mvnw -B -ntp -Ppostgres-it clean verify` acrescenta `PostgresNotesIT` via Failsafe, incluindo indisponibilidade do banco e probes. O profile falha se nenhum teste de integração executar.
 
-`ProductFlowTest` e `PostgresNotesIT` inserem contas sintéticas verificadas no banco isolado e exercitam login, notas de dois donos, perfil, sessões, revogação, replay de refresh, concorrência e exclusão recente. `EmailAuthIntegrationTest` usa entrega fake para cadastro, reenvio e reset, sem mensagens externas. `ProductRateLimitTest` exercita o limite local e `Retry-After`. `NotesIntegrationTest` mantém o fluxo Basic sob o perfil explícito `legacy`.
+`ProductFlowTest` e `PostgresNotesIT` inserem contas sintéticas verificadas no banco isolado e exercitam login, notas de dois donos, perfil, `noStressMode`, sessões, revogação, replay de refresh, concorrência e exclusão recente. `SchemaMigrationTest` e `PostgresNotesIT` conferem que contas anteriores à V12 ficam com `no_stress_mode` verdadeiro. `FileStorageIntegrationTest` e `PostgresFileStorageIT` cobrem a confirmação de `DELETE /api/files/{id}`. `EmailAuthIntegrationTest` usa entrega fake para cadastro, reenvio e reset, sem mensagens externas. `ProductRateLimitTest` exercita o limite local e `Retry-After`. `NotesIntegrationTest` mantém o fluxo Basic sob o perfil explícito `legacy`.
 
 `GoogleAuthIntegrationTest` usa RSA e servidor JWKS locais, além de entrega fake: verifica assinatura, claims, nonce, contas autoritativas e externas, conflitos e isolamento. `GoogleDisabledTest` cobre configuração ausente. Nenhuma conta Google real é usada nos testes.
 
-`FoldersIntegrationTest` exercita a API HTTP de pastas com H2. O mesmo fluxo roda em `PostgresNotesIT`, incluindo isolamento entre contas, validação, movimentação concorrente, bloqueio de exclusão com subpastas e remoção da hierarquia ao excluir a conta. Para rodar apenas o fluxo em H2, execute `./mvnw -Dtest=FoldersIntegrationTest test`.
+`FoldersIntegrationTest` exercita a API HTTP de pastas com H2. O mesmo fluxo roda em `PostgresNotesIT`, incluindo isolamento entre contas, validação, movimentação concorrente, lixeira da subárvore, restauração, exclusão definitiva e remoção da hierarquia ao excluir a conta. Para rodar apenas o fluxo em H2, execute `./mvnw -Dtest=FoldersIntegrationTest test`.
 
 ## Seleção por impacto
 
