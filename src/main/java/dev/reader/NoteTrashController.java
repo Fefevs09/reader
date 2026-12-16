@@ -134,9 +134,9 @@ final class NoteTrashController {
 	ResponseEntity<Void> purge(@PathVariable String id, Authentication auth, @RequestHeader(value = "X-Confirm-Delete", required = false) String confirmation) {
 		UUID noteId = parseId(id);
 		UUID owner = userId(auth);
-		DeleteConfirmation.require(jdbc, owner, noteId, confirmation);
 		Boolean removed = transactions.execute(status -> {
 			NotesController.lockAccount(jdbc, owner);
+			DeleteConfirmation.require(jdbc, owner, noteId, confirmation);
 			return TrashStore.deleteNote(jdbc, owner, noteId);
 		});
 		if (!Boolean.TRUE.equals(removed)) throw notFound();
