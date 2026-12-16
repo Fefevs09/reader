@@ -137,7 +137,7 @@ Execuções concorrentes serializam no lock da conta; uma repetição não encon
 - A distinção segue a semântica HTTP: 428 pede uma condição que faltou, 412 diz que a condição enviada é falsa. Também dá ao cliente duas ações claras: mostrar a confirmação (428) ou renovar o token ou corrigir o alvo (412).
 - Um cabeçalho presente é sempre validado, mesmo com o modo desligado: o cliente pediu uma exclusão protegida.
 
-**Ordem:** `401`, depois `400` (UUID), depois leitura de `no_stress_mode` (sem lock), depois `428`/`412` para alvos por id, depois lock e `404`. Para o token, `428` vem antes do lock e `412` sob o lock. Em `/api/me`, o `401` de recência vem por último.
+**Ordem:** `401`, depois `400` (UUID), depois leitura de `no_stress_mode` (sem lock), depois `428`/`412` para alvos por id, depois lock e `404`. Para o token, a leitura de `no_stress_mode` e as respostas `428` e `412` acontecem depois que o lock da conta está obtido. Em `/api/me`, o `401` de recência vem por último.
 
 **Comportamento por rota:**
 

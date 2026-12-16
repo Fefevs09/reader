@@ -189,6 +189,7 @@ class FileStorageIntegrationTest {
 				storage.clean();
 				assertEquals(404, http.send(HttpRequest.newBuilder(URI.create(pdfDownload)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode());
 				assertEquals(204, send(deleteFile(path, token)).statusCode());
+				verifyRetentionPurge(app.getBean(TrashPurge.class), owner, storage, client, db, data);
 				assertEquals(204, send(HttpRequest.newBuilder(URI.create(base.replace("/files", "/me"))).header("Authorization", "Bearer " + token).DELETE()).statusCode());
 				assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM notes WHERE owner_user_id=?", Integer.class, owner));
 				assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM reader_files WHERE owner_id=?", Integer.class, owner));
@@ -493,6 +494,28 @@ class FileStorageIntegrationTest {
 		var builder = HttpRequest.newBuilder(URI.create(base.replace("/files", path))).header("Authorization", "Bearer " + token);
 		if (confirm != null) builder.header("X-Confirm-Delete", confirm);
 		return send(builder.method(method, HttpRequest.BodyPublishers.noBody()));
+	}
+
+	private void verifyRetentionPurge(TrashPurge purge, UUID owner, FileStorage storage, S3Client client, JdbcTemplate db, byte[] data) throws Exception {
+		UUID note = UUID.randomUUID();
+		db.update("INSERT INTO notes(id, owner_user_id, content) VALUES (?, ?, ?)", note, owner, "retention");
+		UUID file = verifyRoundTrip(FileStorage.Category.IMAGE, "image/png", data, null, note, true);
+		assertEquals(204, noteRequest("DELETE", "/notes/" + note, null).statusCode());
+		db.update("UPDATE notes SET deleted_at=? WHERE id=?", Timestamp.from(Instant.now().minusSeconds(31L * 24 * 60 * 60)), note);
+		long quota = json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong();
+		purge.purge();
+		assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM notes WHERE id=?", Integer.class, note));
+		assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM reader_files WHERE id=?", Integer.class, file));
+		String key = "reader/files/final/" + file;
+		assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM file_deletions WHERE object_key=?", Integer.class, key));
+		assertEquals(quota - data.length, json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong());
+		var preserved = db.queryForList("SELECT object_key, delete_after FROM file_deletions WHERE object_key<>?", key);
+		Timestamp later = Timestamp.from(Instant.now().plusSeconds(3600));
+		db.update("UPDATE file_deletions SET delete_after=? WHERE object_key<>?", later, key);
+		db.update("UPDATE file_deletions SET delete_after=CURRENT_TIMESTAMP WHERE object_key=?", key);
+		storage.clean();
+		assertEquals(404, assertThrows(S3Exception.class, () -> client.headObject(r -> r.bucket(BUCKET).key(key))).statusCode());
+		for (var row : preserved) db.update("UPDATE file_deletions SET delete_after=? WHERE object_key=?", row.get("delete_after"), row.get("object_key"));
 	}
 	private void verifyReserveNoteDeleteRace(UUID owner, FileStorage storage, JdbcTemplate db, byte[] data) throws Exception {
 		List<String> baselineDeletions = db.queryForList("SELECT object_key FROM file_deletions", String.class);

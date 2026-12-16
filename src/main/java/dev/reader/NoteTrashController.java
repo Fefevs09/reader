@@ -15,6 +15,7 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
@@ -38,12 +39,18 @@ final class NoteTrashController {
 	private final JdbcTemplate jdbc;
 	private final TransactionTemplate transactions;
 	private final int retentionDays;
+	private final int emptyTokenSeconds;
+	private final AccountLockBoundary afterLock;
 
 	NoteTrashController(JdbcTemplate jdbc, TransactionTemplate transactions,
-			@Value("${reader.trash.retention-days:30}") int retentionDays) {
+			@Value("${reader.trash.retention-days:30}") int retentionDays,
+			@Value("${reader.trash.empty-token-seconds:300}") int emptyTokenSeconds,
+			AccountLockBoundary afterLock) {
 		this.jdbc = jdbc;
 		this.transactions = transactions;
 		this.retentionDays = TrashStore.retentionDays(retentionDays);
+		this.emptyTokenSeconds = TrashStore.emptyTokenSeconds(emptyTokenSeconds);
+		this.afterLock = afterLock;
 	}
 
 	record TrashItem(@Schema(requiredMode = Schema.RequiredMode.REQUIRED) String type,
@@ -56,6 +63,9 @@ final class NoteTrashController {
 			@Schema(requiredMode = Schema.RequiredMode.REQUIRED, minimum = "0") int page,
 			@Schema(requiredMode = Schema.RequiredMode.REQUIRED, minimum = "1", maximum = "100") int size,
 			@Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean hasNext) {}
+	record EmptyToken(@Schema(requiredMode = Schema.RequiredMode.REQUIRED) String token,
+			@Schema(requiredMode = Schema.RequiredMode.REQUIRED) long expiresIn,
+			@Schema(requiredMode = Schema.RequiredMode.REQUIRED, minimum = "0") int itemCount) {}
 
 	@Operation(summary = "Mover nota para a lixeira", responses = {
 			@ApiResponse(responseCode = "204", description = "Nota na lixeira"),
@@ -144,6 +154,51 @@ final class NoteTrashController {
 		});
 		if (!Boolean.TRUE.equals(removed)) throw notFound();
 		return ResponseEntity.noContent().build();
+	}
+
+	@Operation(summary = "Emitir token para esvaziar a lixeira", responses = {
+			@ApiResponse(responseCode = "200", description = "Token de uso repetível até expirar", headers = @Header(name = "Cache-Control", description = "no-store"), content = @Content(schema = @Schema(implementation = EmptyToken.class))),
+			@ApiResponse(responseCode = "401", description = "Autenticação necessária", headers = @Header(name = "WWW-Authenticate"), content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
+			@ApiResponse(responseCode = "500", description = "Falha inesperada", content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class)))})
+	@PostMapping(value = "/api/trash/empty-token", produces = MediaType.APPLICATION_JSON_VALUE)
+	ResponseEntity<EmptyToken> issue(Authentication auth) {
+		UUID owner = userId(auth);
+		EmptyToken issued = transactions.execute(status -> {
+			NotesController.lockAccount(jdbc, owner);
+			TrashStore.Issued token = TrashStore.issue(jdbc, owner, emptyTokenSeconds);
+			return new EmptyToken(token.token(), emptyTokenSeconds, token.count());
+		});
+		if (issued == null) throw new IllegalStateException("Empty-token issue returned no result");
+		return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(issued);
+	}
+
+	@Operation(summary = "Esvaziar a lixeira", parameters = @io.swagger.v3.oas.annotations.Parameter(name = "X-Confirm-Delete", in = io.swagger.v3.oas.annotations.enums.ParameterIn.HEADER, required = false, schema = @Schema(type = "string")),
+			responses = {
+					@ApiResponse(responseCode = "204", description = "Itens cobertos pelo token, ou toda a lixeira sem token e com no-stress desligado"),
+					@ApiResponse(responseCode = "401", description = "Autenticação necessária", headers = @Header(name = "WWW-Authenticate"), content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
+					@ApiResponse(responseCode = "412", description = "Token inválido, vencido ou de outra conta", content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
+					@ApiResponse(responseCode = "428", description = "Token ausente", content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
+					@ApiResponse(responseCode = "500", description = "Falha inesperada", content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class)))})
+	@DeleteMapping("/api/trash")
+	ResponseEntity<Void> empty(Authentication auth, @RequestHeader(value = "X-Confirm-Delete", required = false) String confirmation) {
+		UUID owner = userId(auth);
+		transactions.executeWithoutResult(status -> {
+			NotesController.lockAccount(jdbc, owner);
+			afterLock.afterLock(jdbc, owner);
+			if (confirmation == null) {
+				if (noStress(owner)) throw new ResponseStatusException(HttpStatus.PRECONDITION_REQUIRED);
+				TrashStore.empty(jdbc, owner, null);
+			} else if (!TrashStore.applyToken(jdbc, owner, confirmation, NotesController.now())) {
+				throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED);
+			}
+		});
+		return ResponseEntity.noContent().build();
+	}
+
+	private boolean noStress(UUID owner) {
+		List<Boolean> modes = jdbc.query("SELECT no_stress_mode FROM reader_users WHERE id=?", (rs, row) -> rs.getBoolean(1), owner);
+		if (modes.isEmpty()) throw notFound();
+		return Boolean.TRUE.equals(modes.getFirst());
 	}
 
 	private TrashItem item(String type, UUID id, String name, String content, Instant deletedAt) {
