@@ -16,3 +16,11 @@ final class NoOpAccountLockBoundary implements AccountLockBoundary {
 	@Override
 	public void afterLock(JdbcTemplate jdbc, UUID owner) {}
 }
+
+@Component
+@Profile("!legacy")
+final class AccountLockBoundaryBinder {
+	AccountLockBoundaryBinder(AccountLockBoundary boundary) {
+		NotesController.bindAccountLock(boundary);
+	}
+}

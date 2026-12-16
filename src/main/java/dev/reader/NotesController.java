@@ -68,6 +68,13 @@ final class NotesController {
 		if (jdbc.query("SELECT id FROM reader_users WHERE id=? FOR UPDATE", (rs, row) -> rs.getObject(1, UUID.class), owner).isEmpty()) {
 			throw new ResponseStatusException(HttpStatus.NOT_FOUND);
 		}
+		afterLock.afterLock(jdbc, owner);
+	}
+
+	private static AccountLockBoundary afterLock = (jdbc, owner) -> {};
+
+	static void bindAccountLock(AccountLockBoundary boundary) {
+		afterLock = boundary;
 	}
 
 	static Instant now() {
