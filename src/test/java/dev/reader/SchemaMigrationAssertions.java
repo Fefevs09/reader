@@ -48,8 +48,11 @@ final class SchemaMigrationAssertions {
 		jdbc.update("DELETE FROM auth_challenges WHERE id=?", pendingId);
 		assertEquals("legacy content", jdbc.queryForObject("SELECT content FROM notes WHERE id=? AND owner=? AND owner_user_id IS NULL", String.class, oldId, "legacy-user"));
 		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND version=1 AND created_at IS NOT NULL AND updated_at IS NOT NULL", Integer.class, oldId));
+		assertEquals(Boolean.TRUE, jdbc.queryForObject("SELECT no_stress_mode FROM reader_users WHERE id=?", Boolean.class, oldOwner));
+		assertEquals(Boolean.TRUE, jdbc.queryForObject("SELECT no_stress_mode FROM reader_users WHERE id=?", Boolean.class, secondOwner));
 		UUID user = UUID.randomUUID();
 		jdbc.update("INSERT INTO reader_users (id, email, email_verified) VALUES (?, ?, ?)", user, "alice@example.test", true);
+		assertEquals(Boolean.TRUE, jdbc.queryForObject("SELECT no_stress_mode FROM reader_users WHERE id=?", Boolean.class, user));
 		assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("INSERT INTO reader_users (id, email) VALUES (?, ?)", UUID.randomUUID(), "alice@example.test"));
 		assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("INSERT INTO reader_users (id, email) VALUES (?, ?)", UUID.randomUUID(), "ALICE@EXAMPLE.TEST"));
 		jdbc.update("INSERT INTO external_identities (id, user_id, provider, subject) VALUES (?, ?, ?, ?)", UUID.randomUUID(), user, "google", "subject-one");

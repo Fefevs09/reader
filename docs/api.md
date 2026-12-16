@@ -33,8 +33,8 @@ O cliente informado é Swift. Endpoints implementados:
 | `POST /api/auth/google` | Nenhuma | `{idToken}`; `200` com sessão ou `202` quando é necessária prova de email externo |
 | `POST /api/auth/google/email-confirmation` | Nenhuma | `{token}` do email; `200` com a primeira sessão |
 | `POST /api/auth/logout` | Bearer | `204`; revoga a sessão atual |
-| `GET /api/me` | Bearer | `{id,email,emailVerified,displayName}` |
-| `PATCH /api/me` | Bearer | Altera somente `displayName` e retorna o perfil |
+| `GET /api/me` | Bearer | `{id,email,emailVerified,displayName,noStressMode}` |
+| `PATCH /api/me` | Bearer | Objeto não vazio com `displayName` e/ou `noStressMode`; retorna o perfil |
 | `DELETE /api/me` | Bearer recente | `204`; exclui a conta e seus dados próprios |
 | `GET /api/me/sessions` | Bearer | Lista sessões próprias sem tokens ou hashes |
 | `DELETE /api/me/sessions/{id}` | Bearer | `204` para sessão própria; `404` para alheia ou ausente |
@@ -101,7 +101,7 @@ Com `reader.files.enabled=true` no modo de produto, todos os caminhos abaixo exi
 | POST /api/files/uploads | JSON com category, mediaType, size em bytes, sha256 e campos opcionais `sourceId` e `noteId`. 201 com id, url, signedHeaders e expiresAt |
 | POST /api/files/{id}/complete | Corpo vazio após PUT bem-sucedido. 200 com metadados READY |
 | GET /api/files/{id} | 200 com metadados |
-| DELETE /api/files/{id} | 204. Libera cota no commit e agenda a exclusão dos objetos |
+| DELETE /api/files/{id} | Com no-stress ligado, exige `X-Confirm-Delete: {id}` (`428` ausente, `412` divergente). 204. Libera cota no commit e agenda a exclusão dos objetos |
 | GET /api/files/{id}/content | 200 com bytes READY em streaming, Content-Length, Content-Type validado, Content-Disposition attachment, Cache-Control private, no-store e X-Content-Type-Options nosniff |
 | POST /api/files/{id}/download-url | 200 com id, url, signedHeaders e expiresAt para GET de um arquivo READY |
 
@@ -116,4 +116,4 @@ O checksum é o SHA-256 dos bytes originais em 64 dígitos hexadecimais minúscu
 
 Cota padrão de 512 MiB por conta. O GET assinado dura 2 minutos por padrão e retorna o tipo validado, attachment e private, no-store gravados no objeto. Um portador do URL pode usá-lo sem Bearer enquanto o objeto existir e a assinatura for válida.
 
-Erros da API usam Problem Details. 400 indica parâmetros, tamanho real ou checksum inválidos. 401 exige autenticação. 404 cobre identificador ausente, alheio, origem alheia ou `noteId` ausente, alheio ou de nota legada. 409 indica cota insuficiente, reserva vencida, staging ausente, estado incompatível ou `noteId` informado divergente da nota já vinculada ao `sourceId`. 413 indica excesso de bytes declarados. 415 indica MIME, formato, dimensões ou conteúdo estrutural inválidos. 503 indica falha de acesso ao S3. Respostas do próprio endpoint S3 seguem o contrato desse serviço.
+Erros da API usam Problem Details. 400 indica parâmetros, tamanho real ou checksum inválidos. 401 exige autenticação. 404 cobre identificador ausente, alheio, origem alheia ou `noteId` ausente, alheio ou de nota legada. 409 indica cota insuficiente, reserva vencida, staging ausente, estado incompatível ou `noteId` informado divergente da nota já vinculada ao `sourceId`. 413 indica excesso de bytes declarados. 415 indica MIME, formato, dimensões ou conteúdo estrutural inválidos. 428 indica confirmação ausente; 412, confirmação divergente. 503 indica falha de acesso ao S3. Respostas do próprio endpoint S3 seguem o contrato desse serviço. `noStressMode` começa `true` em toda conta. Desligá-lo não exige confirmação. Com ele ligado, `DELETE /api/files/{id}` sem `X-Confirm-Delete` igual ao id retorna `428` e não altera o arquivo nem a cota; um valor diferente retorna `412`. A comparação do UUID não diferencia maiúsculas. Com o modo desligado, o cabeçalho é opcional, mas um valor divergente ainda retorna `412`.

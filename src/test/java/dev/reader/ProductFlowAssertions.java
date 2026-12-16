@@ -1,6 +1,7 @@
 package dev.reader;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -41,9 +42,33 @@ final class ProductFlowAssertions {
 		assertEquals(200, request(port, "GET", "/api/me", null, "bEaReR " + access).statusCode());
 		var profile = request(port, "GET", "/api/me", null, "Bearer " + access);
 		assertEquals(alice.toString(), JSON.readTree(profile.body()).path("id").asText());
+		assertTrue(JSON.readTree(profile.body()).path("noStressMode").asBoolean());
+		assertEquals(Boolean.TRUE, jdbc.queryForObject("SELECT no_stress_mode FROM reader_users WHERE id=?", Boolean.class, alice));
 		var updated = request(port, "PATCH", "/api/me", "{\"displayName\":\"Alice 🌱\"}", "Bearer " + access);
 		assertEquals(200, updated.statusCode());
 		assertEquals("Alice 🌱", JSON.readTree(updated.body()).path("displayName").asText());
+		assertTrue(JSON.readTree(updated.body()).path("noStressMode").asBoolean());
+		var disabled = request(port, "PATCH", "/api/me", "{\"noStressMode\":false}", "Bearer " + access);
+		assertEquals(200, disabled.statusCode());
+		assertFalse(JSON.readTree(disabled.body()).path("noStressMode").asBoolean());
+		assertEquals("Alice 🌱", JSON.readTree(disabled.body()).path("displayName").asText());
+		assertEquals(Boolean.FALSE, jdbc.queryForObject("SELECT no_stress_mode FROM reader_users WHERE id=?", Boolean.class, alice));
+		var enabled = request(port, "PATCH", "/api/me", "{\"noStressMode\":true}", "Bearer " + access);
+		assertEquals(200, enabled.statusCode());
+		assertTrue(JSON.readTree(enabled.body()).path("noStressMode").asBoolean());
+		var both = request(port, "PATCH", "/api/me", "{\"displayName\":\"Ada\",\"noStressMode\":true}", "Bearer " + access);
+		assertEquals(200, both.statusCode());
+		assertEquals("Ada", JSON.readTree(both.body()).path("displayName").asText());
+		assertTrue(JSON.readTree(both.body()).path("noStressMode").asBoolean());
+		var nameOnly = request(port, "PATCH", "/api/me", "{\"displayName\":\"Alice\"}", "Bearer " + access);
+		assertEquals(200, nameOnly.statusCode());
+		assertEquals("Alice", JSON.readTree(nameOnly.body()).path("displayName").asText());
+		assertTrue(JSON.readTree(nameOnly.body()).path("noStressMode").asBoolean());
+		for (String invalid : new String[] {"{}", "{\"noStressMode\":null}", "{\"noStressMode\":\"no\"}", "{\"unknown\":true}"}) {
+			assertEquals(400, request(port, "PATCH", "/api/me", invalid, "Bearer " + access).statusCode(), invalid);
+		}
+		assertEquals("Alice", jdbc.queryForObject("SELECT display_name FROM reader_users WHERE id=?", String.class, alice));
+		assertEquals(Boolean.TRUE, jdbc.queryForObject("SELECT no_stress_mode FROM reader_users WHERE id=?", Boolean.class, alice));
 		JsonNode bobSessions = JSON.readTree(request(port, "GET", "/api/me/sessions", null, "Bearer " + second.path("accessToken").asText()).body());
 		String bobSession = bobSessions.get(0).path("id").asText();
 		assertEquals(404, request(port, "DELETE", "/api/me/sessions/" + bobSession, null, "Bearer " + access).statusCode());
