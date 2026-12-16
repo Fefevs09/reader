@@ -17,7 +17,7 @@ class NoteLifecycleTest {
 				"server.port", "0",
 				"spring.datasource.url", "jdbc:h2:mem:note-lifecycle",
 				"reader.notes.versions.max-history", "2"))) {
-			NoteLifecycleAssertions.verify(((WebServerApplicationContext) app).getWebServer().getPort(), app.getBean(JdbcTemplate.class));
+			NoteLifecycleAssertions.verify(((WebServerApplicationContext) app).getWebServer().getPort(), app.getBean(JdbcTemplate.class), app.getBean(TrashPurge.class));
 		}
 	}
 
@@ -50,10 +50,36 @@ class NoteLifecycleTest {
 		}
 	}
 
+	@Test
+	void invalidTrashSettingsFailStartup() {
+		for (String[] setting : new String[][] {
+				{"reader.trash.retention-days", "0"},
+				{"reader.trash.retention-days", "3651"},
+				{"reader.trash.purge-ms", "999"},
+				{"reader.trash.empty-token-seconds", "0"},
+				{"reader.trash.empty-token-seconds", "3601"}}) {
+			ConfigurableApplicationContext app = null;
+			RuntimeException failure = null;
+			try {
+				app = start(Map.of(
+						"server.port", "0",
+						"spring.datasource.url", "jdbc:h2:mem:trash-" + setting[0].replace('.', '-') + "-" + setting[1],
+						setting[0], setting[1]));
+			} catch (RuntimeException ex) {
+				failure = ex;
+			}
+			if (app != null) app.close();
+			assertTrue(failure != null && causedBy(failure, setting[0]), setting[0] + "=" + setting[1] + " " + failure);
+		}
+	}
+
 	private static boolean causedByHistoryLimit(Throwable error) {
+		return causedBy(error, "reader.notes.versions.max-history");
+	}
+
+	private static boolean causedBy(Throwable error, String text) {
 		for (Throwable cursor = error; cursor != null; cursor = cursor.getCause()) {
-			if (cursor instanceof IllegalArgumentException && cursor.getMessage() != null
-					&& cursor.getMessage().contains("reader.notes.versions.max-history")) return true;
+			if (cursor instanceof IllegalArgumentException && cursor.getMessage() != null && cursor.getMessage().contains(text)) return true;
 		}
 		return false;
 	}

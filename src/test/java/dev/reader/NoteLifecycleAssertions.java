@@ -5,14 +5,20 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
-import java.time.Instant;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.Pbkdf2PasswordEncoder;
 import tools.jackson.databind.JsonNode;
@@ -24,7 +30,7 @@ final class NoteLifecycleAssertions {
 	private static final JsonMapper JSON = JsonMapper.builder().build();
 	private static final String TIMESTAMP = "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z";
 
-	static void verify(int port, JdbcTemplate jdbc) throws Exception {
+	static void verify(int port, JdbcTemplate jdbc, TrashPurge purge) throws Exception {
 		var encoder = Pbkdf2PasswordEncoder.defaultsForSpringSecurity_v5_8();
 		UUID alice = UUID.randomUUID();
 		UUID bob = UUID.randomUUID();
@@ -111,6 +117,7 @@ final class NoteLifecycleAssertions {
 		assertTrue(countVersions(jdbc, noteId) > 0);
 		assertTrue(countVersions(jdbc, rotatedId) > 0);
 		assertNoteTrash(port, jdbc, alice, bob, aliceToken, bobToken);
+		assertEmptyTrash(port, jdbc, purge);
 		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(aliceToken), null, null).statusCode());
 		assertEquals(0, countVersions(jdbc, noteId));
 		assertEquals(0, countVersions(jdbc, rotatedId));
@@ -289,6 +296,235 @@ final class NoteLifecycleAssertions {
 		assertProblem(request(port, "DELETE", "/api/trash/notes/" + kept, null, bearer(aliceToken), null, null, UUID.randomUUID().toString()), 412);
 		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NOT NULL", Integer.class, kept));
 		assertEquals(200, request(port, "PATCH", "/api/me", "{\"noStressMode\":true}", bearer(aliceToken), "application/json", null).statusCode());
+	}
+
+	private static void assertEmptyTrash(int port, JdbcTemplate jdbc, TrashPurge purge) throws Exception {
+		var encoder = Pbkdf2PasswordEncoder.defaultsForSpringSecurity_v5_8();
+		UUID user = UUID.randomUUID();
+		UUID other = UUID.randomUUID();
+		jdbc.update("INSERT INTO reader_users (id,email,password_hash,email_verified) VALUES (?,?,?,?)", user, "empty-trash@example.test", encoder.encode("empty-pass"), true);
+		jdbc.update("INSERT INTO reader_users (id,email,password_hash,email_verified) VALUES (?,?,?,?)", other, "empty-other@example.test", encoder.encode("empty-pass"), true);
+		String token = login(port, "empty-trash@example.test", "empty-pass");
+		String foreign = login(port, "empty-other@example.test", "empty-pass");
+		var issued = request(port, "POST", "/api/trash/empty-token", null, bearer(token), null, null);
+		assertEquals(200, issued.statusCode(), issued.body());
+		assertTrue(issued.headers().firstValue("Cache-Control").orElse("").contains("no-store"), issued.headers().toString());
+		JsonNode emptyToken = JSON.readTree(issued.body());
+		assertEquals(300, emptyToken.path("expiresIn").asInt());
+		assertEquals(0, emptyToken.path("itemCount").asInt());
+		assertTrue(emptyToken.path("token").asText().matches("[A-Za-z0-9_-]{43}"), emptyToken.path("token").asText());
+		String stored = jdbc.queryForObject("SELECT token_hash FROM trash_empty_tokens WHERE owner_user_id=? AND item_count=0", String.class, user).trim();
+		assertEquals(digest(emptyToken.path("token").asText()), stored);
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM trash_empty_tokens WHERE token_hash=?", Integer.class, emptyToken.path("token").asText()));
+
+		UUID noteA = note(port, token, "A");
+		UUID noteB = note(port, token, "B");
+		UUID retired = note(port, token, "retired");
+		UUID ready = UUID.randomUUID();
+		UUID child = UUID.randomUUID();
+		Instant lease = Instant.now().truncatedTo(ChronoUnit.MICROS).plusSeconds(120);
+		jdbc.update("INSERT INTO reader_files(id,owner_id,category,media_type,byte_size,sha256,note_id,state,final_key,expires_at,lease_until) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+				ready, user, "IMAGE", "image/png", 10L, "d".repeat(64), retired, "READY", "reader/files/final/" + ready, Timestamp.from(lease), Timestamp.from(lease));
+		jdbc.update("INSERT INTO reader_files(id,owner_id,category,media_type,byte_size,sha256,source_id,state,final_key,expires_at,lease_until) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+				child, user, "IMAGE", "image/png", 4L, "e".repeat(64), ready, "READY", "reader/files/final/" + child, Timestamp.from(lease), Timestamp.from(lease));
+		String folder = folder(port, token, "Folder F");
+		trash(port, token, noteA);
+		trash(port, token, noteB);
+		trash(port, token, retired);
+		assertEquals(204, request(port, "DELETE", "/api/folders/" + folder, null, bearer(token), null, null).statusCode());
+		var snapshot = request(port, "POST", "/api/trash/empty-token", null, bearer(token), null, null);
+		assertEquals(200, snapshot.statusCode(), snapshot.body());
+		assertEquals(4, JSON.readTree(snapshot.body()).path("itemCount").asInt());
+		String snapshotToken = JSON.readTree(snapshot.body()).path("token").asText();
+		UUID noteC = note(port, token, "C");
+		trash(port, token, noteC);
+		assertEquals(200, request(port, "POST", "/api/trash/notes/" + noteB + "/restore", null, bearer(token), null, null).statusCode());
+		assertEquals(200, request(port, "POST", "/api/trash/notes/" + noteA + "/restore", null, bearer(token), null, null).statusCode());
+		trash(port, token, noteA);
+		assertProblem(request(port, "DELETE", "/api/trash", null, bearer(token), null, null), 428);
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM folders WHERE id=?", Integer.class, UUID.fromString(folder)));
+		var mismatch = request(port, "DELETE", "/api/trash", null, bearer(token), null, null, UUID.randomUUID().toString());
+		assertProblem(mismatch, 412);
+		String altered = snapshotToken.substring(0, snapshotToken.length() - 1) + (snapshotToken.endsWith("a") ? "b" : "a");
+		var otherToken = request(port, "POST", "/api/trash/empty-token", null, bearer(foreign), null, null);
+		assertEquals(200, otherToken.statusCode(), otherToken.body());
+		var expiredIssue = request(port, "POST", "/api/trash/empty-token", null, bearer(token), null, null);
+		assertEquals(200, expiredIssue.statusCode(), expiredIssue.body());
+		String expired = JSON.readTree(expiredIssue.body()).path("token").asText();
+		jdbc.update("UPDATE trash_empty_tokens SET expires_at=? WHERE token_hash=?", Timestamp.from(Instant.now().minusSeconds(5)), digest(expired));
+		for (String bad : List.of("trash", altered, JSON.readTree(otherToken.body()).path("token").asText(), expired)) {
+			var rejected = request(port, "DELETE", "/api/trash", null, bearer(token), null, null, bad);
+			assertProblem(rejected, 412);
+			assertEquals(mismatch.body(), rejected.body());
+		}
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NOT NULL", Integer.class, noteC));
+		assertEquals(204, request(port, "DELETE", "/api/trash", null, bearer(token), null, null, snapshotToken).statusCode());
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM folders WHERE id=?", Integer.class, UUID.fromString(folder)));
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=?", Integer.class, retired));
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM reader_files WHERE id=? OR note_id=?", Integer.class, ready, retired));
+		assertEquals(child, jdbc.queryForObject("SELECT id FROM reader_files WHERE id=? AND source_id IS NULL", UUID.class, child));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM file_deletions WHERE object_key=?", Integer.class, "reader/files/final/" + ready));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NULL", Integer.class, noteB));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NOT NULL", Integer.class, noteA));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NOT NULL", Integer.class, noteC));
+		assertEquals(204, request(port, "DELETE", "/api/trash", null, bearer(token), null, null, snapshotToken).statusCode());
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NOT NULL", Integer.class, noteA));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NOT NULL", Integer.class, noteC));
+
+		assertEquals(200, request(port, "PATCH", "/api/me", "{\"noStressMode\":false}", bearer(token), "application/json", null).statusCode());
+		var offToken = request(port, "POST", "/api/trash/empty-token", null, bearer(token), null, null);
+		assertEquals(200, offToken.statusCode(), offToken.body());
+		assertEquals(300, JSON.readTree(offToken.body()).path("expiresIn").asInt());
+		assertEquals(204, request(port, "DELETE", "/api/trash", null, bearer(token), null, null).statusCode());
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE owner_user_id=? AND deleted_at IS NOT NULL", Integer.class, user));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NULL", Integer.class, noteB));
+		UUID kept = note(port, token, "kept-off");
+		UUID later = note(port, token, "later-off");
+		trash(port, token, kept);
+		String offSnapshot = JSON.readTree(request(port, "POST", "/api/trash/empty-token", null, bearer(token), null, null).body()).path("token").asText();
+		trash(port, token, later);
+		assertProblem(request(port, "DELETE", "/api/trash", null, bearer(token), null, null, "trash"), 412);
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NOT NULL", Integer.class, later));
+		assertEquals(204, request(port, "DELETE", "/api/trash", null, bearer(token), null, null, offSnapshot).statusCode());
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=?", Integer.class, kept));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NOT NULL", Integer.class, later));
+
+		assertEquals(200, request(port, "PATCH", "/api/me", "{\"noStressMode\":true}", bearer(token), "application/json", null).statusCode());
+		UUID locked = note(port, token, "locked");
+		trash(port, token, locked);
+		NotesController.afterAccountLock = () -> jdbc.update("UPDATE reader_users SET no_stress_mode=FALSE WHERE id=?", user);
+		try {
+			assertEquals(204, request(port, "DELETE", "/api/trash", null, bearer(token), null, null).statusCode());
+		} finally {
+			NotesController.afterAccountLock = null;
+		}
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=?", Integer.class, locked));
+
+		assertEquals(200, request(port, "PATCH", "/api/me", "{\"noStressMode\":true}", bearer(token), "application/json", null).statusCode());
+		UUID expiredNote = note(port, token, "expired-note");
+		UUID freshNote = note(port, token, "fresh-note");
+		UUID purgeFile = UUID.randomUUID();
+		jdbc.update("INSERT INTO reader_files(id,owner_id,category,media_type,byte_size,sha256,note_id,state,final_key,expires_at,lease_until) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+				purgeFile, user, "IMAGE", "image/png", 7L, "f".repeat(64), expiredNote, "READY", "reader/files/final/" + purgeFile, Timestamp.from(lease), Timestamp.from(lease));
+		trash(port, token, expiredNote);
+		trash(port, token, freshNote);
+		String purgeFolder = folder(port, token, "Purge folder");
+		assertEquals(204, request(port, "DELETE", "/api/folders/" + purgeFolder, null, bearer(token), null, null).statusCode());
+		var stale = JSON.readTree(request(port, "POST", "/api/trash/empty-token", null, bearer(token), null, null).body()).path("token").asText();
+		var freshToken = JSON.readTree(request(port, "POST", "/api/trash/empty-token", null, bearer(token), null, null).body()).path("token").asText();
+		jdbc.update("UPDATE trash_empty_tokens SET expires_at=? WHERE token_hash=?", Timestamp.from(Instant.now().minusSeconds(5)), digest(stale));
+		jdbc.update("UPDATE notes SET deleted_at=? WHERE id=?", Timestamp.from(Instant.now().minus(31, ChronoUnit.DAYS)), expiredNote);
+		jdbc.update("UPDATE folders SET deleted_at=? WHERE id=?", Timestamp.from(Instant.now().minus(31, ChronoUnit.DAYS)), UUID.fromString(purgeFolder));
+		long deletions = jdbc.queryForObject("SELECT COUNT(*) FROM file_deletions", Long.class);
+		purge.purge();
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=?", Integer.class, expiredNote));
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM reader_files WHERE id=?", Integer.class, purgeFile));
+		assertEquals(deletions + 1, jdbc.queryForObject("SELECT COUNT(*) FROM file_deletions", Long.class));
+		assertEquals(0L, jdbc.queryForObject("SELECT COALESCE(SUM(byte_size),0) FROM reader_files WHERE id=?", Long.class, purgeFile));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NOT NULL", Integer.class, freshNote));
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM folders WHERE id=?", Integer.class, UUID.fromString(purgeFolder)));
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM trash_empty_tokens WHERE token_hash=?", Integer.class, digest(stale)));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM trash_empty_tokens WHERE token_hash=?", Integer.class, digest(freshToken)));
+		purge.purge();
+		assertEquals(deletions + 1, jdbc.queryForObject("SELECT COUNT(*) FROM file_deletions", Long.class));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=?", Integer.class, freshNote));
+		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(token), null, null).statusCode());
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM trash_empty_tokens WHERE owner_user_id=?", Integer.class, user));
+	}
+
+	static void verifyPostgresRaces(int port, JdbcTemplate jdbc, TrashPurge purge) throws Exception {
+		var encoder = Pbkdf2PasswordEncoder.defaultsForSpringSecurity_v5_8();
+		UUID user = UUID.randomUUID();
+		jdbc.update("INSERT INTO reader_users (id,email,password_hash,email_verified,no_stress_mode) VALUES (?,?,?,?,?)", user, "purge-race@example.test", encoder.encode("race-pass"), true, false);
+		String token = login(port, "purge-race@example.test", "race-pass");
+		UUID first = note(port, token, "race-1");
+		UUID second = note(port, token, "race-2");
+		Instant lease = Instant.now().truncatedTo(ChronoUnit.MICROS).plusSeconds(120);
+		UUID firstFile = UUID.randomUUID();
+		UUID secondFile = UUID.randomUUID();
+		jdbc.update("INSERT INTO reader_files(id,owner_id,category,media_type,byte_size,sha256,note_id,state,final_key,expires_at,lease_until) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+				firstFile, user, "IMAGE", "image/png", 3L, "1".repeat(64), first, "READY", "reader/files/final/" + firstFile, Timestamp.from(lease), Timestamp.from(lease));
+		jdbc.update("INSERT INTO reader_files(id,owner_id,category,media_type,byte_size,sha256,note_id,state,final_key,expires_at,lease_until) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+				secondFile, user, "IMAGE", "image/png", 3L, "2".repeat(64), second, "READY", "reader/files/final/" + secondFile, Timestamp.from(lease), Timestamp.from(lease));
+		trash(port, token, first);
+		trash(port, token, second);
+		Timestamp old = Timestamp.from(Instant.now().minus(31, ChronoUnit.DAYS));
+		jdbc.update("UPDATE notes SET deleted_at=? WHERE id IN (?,?)", old, first, second);
+		var pool = Executors.newFixedThreadPool(2);
+		try {
+			var one = pool.submit(() -> { purge.purge(); return null; });
+			var two = pool.submit(() -> { purge.purge(); return null; });
+			one.get(20, TimeUnit.SECONDS);
+			two.get(20, TimeUnit.SECONDS);
+		} finally {
+			pool.shutdownNow();
+		}
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id IN (?,?)", Integer.class, first, second));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM file_deletions WHERE object_key=?", Integer.class, "reader/files/final/" + firstFile));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM file_deletions WHERE object_key=?", Integer.class, "reader/files/final/" + secondFile));
+
+		UUID contested = note(port, token, "contested");
+		trash(port, token, contested);
+		jdbc.update("UPDATE notes SET deleted_at=? WHERE id=?", old, contested);
+		var restore = HTTP.sendAsync(requestBuilder(port, "POST", "/api/trash/notes/" + contested + "/restore", null, bearer(token), null, null), HttpResponse.BodyHandlers.ofString());
+		var purged = pool.isShutdown() ? Executors.newSingleThreadExecutor() : null;
+		var worker = Executors.newSingleThreadExecutor();
+		try {
+			var job = worker.submit(() -> { purge.purge(); return null; });
+			var restored = restore.get(20, TimeUnit.SECONDS);
+			job.get(20, TimeUnit.SECONDS);
+			assertTrue(restored.statusCode() == 200 || restored.statusCode() == 404, restored.body());
+			if (restored.statusCode() == 200) {
+				assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NULL", Integer.class, contested));
+			} else {
+				assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=?", Integer.class, contested));
+			}
+		} finally {
+			worker.shutdownNow();
+			if (purged != null) purged.shutdownNow();
+		}
+
+		UUID older = note(port, token, "older");
+		trash(port, token, older);
+		String snapshot = JSON.readTree(request(port, "POST", "/api/trash/empty-token", null, bearer(token), null, null).body()).path("token").asText();
+		UUID fresh = note(port, token, "fresh-race");
+		var emptying = HTTP.sendAsync(requestBuilder(port, "DELETE", "/api/trash", null, bearer(token), null, snapshot), HttpResponse.BodyHandlers.ofString());
+		var trashing = HTTP.sendAsync(requestBuilder(port, "DELETE", "/api/notes/" + fresh, null, bearer(token), null, null), HttpResponse.BodyHandlers.ofString());
+		var emptied = emptying.get(20, TimeUnit.SECONDS);
+		var trashed = trashing.get(20, TimeUnit.SECONDS);
+		assertEquals(204, emptied.statusCode(), emptied.body());
+		assertEquals(204, trashed.statusCode(), trashed.body());
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=?", Integer.class, older));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NOT NULL", Integer.class, fresh));
+		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(token), null, null).statusCode());
+	}
+
+	private static UUID note(int port, String token, String content) throws Exception {
+		var created = request(port, "POST", "/api/notes", "{\"content\":\"" + content + "\"}", bearer(token), "application/json", null);
+		assertEquals(201, created.statusCode(), created.body());
+		return UUID.fromString(JSON.readTree(created.body()).path("id").asText());
+	}
+
+	private static void trash(int port, String token, UUID id) throws Exception {
+		assertEquals(204, request(port, "DELETE", "/api/notes/" + id, null, bearer(token), null, null).statusCode());
+	}
+
+	private static String folder(int port, String token, String name) throws Exception {
+		var created = request(port, "POST", "/api/folders", "{\"name\":\"" + name + "\"}", bearer(token), "application/json", null);
+		assertEquals(201, created.statusCode(), created.body());
+		return JSON.readTree(created.body()).path("id").asText();
+	}
+
+	private static String digest(String token) throws Exception {
+		return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.US_ASCII)));
+	}
+
+	private static HttpRequest requestBuilder(int port, String method, String path, String body, String authorization, String contentType, String confirm) {
+		var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path));
+		if (authorization != null) builder.header("Authorization", authorization);
+		if (contentType != null) builder.header("Content-Type", contentType);
+		if (confirm != null) builder.header("X-Confirm-Delete", confirm);
+		return builder.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body)).build();
 	}
 
 	static void verifyLegacy(int port, JdbcTemplate jdbc, String username, String password) throws Exception {

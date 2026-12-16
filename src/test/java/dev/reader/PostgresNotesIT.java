@@ -38,7 +38,8 @@ class PostgresNotesIT {
 							"server.port", "0", "spring.datasource.url", databaseUrl, "spring.datasource.username", db.getUsername(),
 							"spring.datasource.password", db.getPassword(), "reader.auth.username", "operator", "reader.auth.password", "operator-pass",
 							"reader.notes.versions.max-history", "2")))).run()) {
-				NoteLifecycleAssertions.verify(((WebServerApplicationContext) product).getWebServer().getPort(), product.getBean(JdbcTemplate.class));
+				NoteLifecycleAssertions.verify(((WebServerApplicationContext) product).getWebServer().getPort(), product.getBean(JdbcTemplate.class), product.getBean(TrashPurge.class));
+				NoteLifecycleAssertions.verifyPostgresRaces(((WebServerApplicationContext) product).getWebServer().getPort(), product.getBean(JdbcTemplate.class), product.getBean(TrashPurge.class));
 				ProductFlowAssertions.verify(((WebServerApplicationContext) product).getWebServer().getPort(), product.getBean(JdbcTemplate.class));
 				FolderFlowAssertions.verify(((WebServerApplicationContext) product).getWebServer().getPort(),
 						product.getBean(JdbcTemplate.class), product.getBean(ProductSessions.class));
