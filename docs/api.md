@@ -9,8 +9,9 @@ O cliente informado é Swift. Endpoints implementados:
 | `GET /actuator/health` | Nenhuma | `200 OK`, JSON `{"status":"UP"}` |
 | `GET /actuator/health/liveness` | Nenhuma | Estado do processo, sem consulta ao banco |
 | `GET /actuator/health/readiness` | Nenhuma | Estado de prontidão incluindo o banco; `503` se indisponível |
-| `POST /api/notes` | Bearer; Basic no perfil `legacy` | `201 Created`, JSON `{"id":"UUID","content":"..."}`, cabeçalho `Location: /api/notes/{id}` |
+| `POST /api/notes` | Bearer; Basic no perfil `legacy` | `201 Created`, JSON `{"id":"UUID","content":"...","createdAt":"…","updatedAt":"…","version":1}`, cabeçalho `Location: /api/notes/{id}` |
 | `GET /api/notes/{id}` | Bearer; Basic no perfil `legacy` | `200 OK` com o mesmo JSON da criação |
+| `PUT /api/notes/{id}` | Bearer | `{content}`; `200` com a nota; conteúdo idêntico não cria versão |
 | `GET /api/folders?page=0&size=30&parentId=<UUID>` | Bearer | `200` com `{items,page,size,hasNext}`; lista raízes sem `parentId` ou filhos diretos com ele |
 | `POST /api/folders` | Bearer | `{name,parentId?,color?,icon?}`; `201` com a pasta e `Location: /api/folders/{id}` |
 | `GET /api/folders/{id}` | Bearer | `200` com a pasta |
@@ -42,6 +43,8 @@ Cadastro e reenvio não diferenciam contas existentes e ausentes pela resposta. 
 Para Google, obtenha um nonce e inclua-o no ID token assinado enviado ao backend. O servidor valida assinatura, emissor, audiência, expiração, `sub`, `azp` quando aplicável e nonce; chaves são obtidas do JWKS oficial somente na validação. Gmail verificado e contas Workspace verificadas com `hd` podem criar sessão diretamente. Outros emails exigem confirmação por SMTP em até 24 horas. A identidade é vinculada pelo `sub`; email já usado por outra conta retorna `409` com orientação para o método original, sem mesclagem. Tokens e nonce são enviados com `Cache-Control: no-store`. Sem client ID ou quando a verificação está indisponível, a resposta é `503` genérica.
 
 No POST envie `Content-Type: application/json` e `{"content":"..."}`. O conteúdo deve ser uma string JSON, é preservado como recebido, deve conter algum caractere diferente de espaço em branco e ter no máximo 10.000 unidades UTF-16. JSON inválido, UUID fora do formato canônico ou conteúdo ausente, não textual, em branco ou longo demais retorna `400`; mídia diferente de JSON retorna `415`. Sem credencial válida, as rotas de notas retornam `401`; UUID válido inexistente ou pertencente a outro usuário retorna `404`. O identificador é gerado pelo servidor.
+
+Datas são strings ISO-8601 em UTC com precisão de microssegundos. `version` começa em 1 e cresce a cada edição; números nunca são reutilizados. `PUT` aplica as mesmas validações do `POST` (`400`, `415`), é idempotente para conteúdo idêntico, e vale a última escrita. São mantidas as `reader.notes.versions.max-history` versões anteriores mais recentes (padrão 50); a rotação nunca pede confirmação. Edição e histórico estão disponíveis só no modo de produto.
 
 Chaves JSON repetidas são rejeitadas com `400`; campos adicionais únicos são ignorados. Conteúdo com U+0000 ou unidades substitutas UTF-16 isoladas retorna `400`; pares válidos, como emojis, são preservados. Detalhes e componentes de saúde não são retornados. Health é o único endpoint Actuator exposto; descoberta está desativada e `/actuator`, `/actuator/info` e `/actuator/metrics` não estão disponíveis. A aplicação liga em `127.0.0.1` por padrão.
 

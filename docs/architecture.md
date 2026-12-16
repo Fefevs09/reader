@@ -2,7 +2,7 @@
 
 ## Implementado
 
-O backend é um único módulo Maven (`dev.reader`) em Java 21 e Spring Boot 4.2.0, com Spring MVC, Security e Actuator. Criação e leitura de notas usam JDBC e Flyway. H2 em arquivo é o fallback local; o perfil explícito `postgres` usa PostgreSQL. Dockerfile e Compose oferecem execução containerizada local. Consulte [ADR 0001](adr/0001-conta-local-e-notas.md) e [ADR 0002](adr/0002-sessoes-de-produto.md). Não há sincronização, anexos ou compartilhamento.
+O backend é um único módulo Maven (`dev.reader`) em Java 21 e Spring Boot 4.2.0, com Spring MVC, Security e Actuator. Criação, leitura e edição de notas usam JDBC e Flyway. H2 em arquivo é o fallback local; o perfil explícito `postgres` usa PostgreSQL. Dockerfile e Compose oferecem execução containerizada local. Consulte [ADR 0001](adr/0001-conta-local-e-notas.md) e [ADR 0002](adr/0002-sessoes-de-produto.md). Não há sincronização, anexos ou compartilhamento.
 
 | Informação | Estado |
 | --- | --- |
@@ -32,6 +32,8 @@ Registre em ADR mudanças relevantes, alternativas, consequências e estratégia
 ## Persistência e concorrência
 
 Use o mecanismo de migrations existente, evitando duplicidade entre Flyway e Liquibase. Garanta invariantes adequadas também com constraints no banco. Avalie índices a partir de consultas reais, consultas N+1 quando JPA estiver presente e concorrência quando operações puderem disputar o mesmo recurso.
+
+Notas guardam `created_at`, `updated_at` e `version` (migration V11). Uma edição de nota de produto que muda o conteúdo grava o estado anterior em `note_versions`, na mesma transação e sob o lock da conta, e mantém no máximo `reader.notes.versions.max-history` versões anteriores. Conteúdo idêntico não cria versão. Notas do perfil legado não têm edição nem histórico. A [ADR 0006](adr/0006-lixeira-retencao-e-versoes-de-notas.md) registra essa decisão; lixeira, retenção e confirmação descritas nela ainda não estão implementadas.
 
 Pastas pertencem a uma conta de produto e referenciam opcionalmente uma pasta pai da mesma conta. A chave estrangeira composta garante essa relação no banco. `sort_position` ordena cada nível e o índice por proprietário, pai, posição e identificador atende a listagem paginada; cor e ícone são opcionais. As mutações da hierarquia bloqueiam a linha da conta dentro da transação para que movimentações concorrentes não possam formar um ciclo e para serializar criação, movimentação, ordenação e exclusão individual. A exclusão da própria conta remove toda a hierarquia vinculada a ela.
 
