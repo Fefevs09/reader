@@ -49,6 +49,8 @@ final class SchemaMigrationAssertions {
 		assertEquals("legacy content", jdbc.queryForObject("SELECT content FROM notes WHERE id=? AND owner=? AND owner_user_id IS NULL", String.class, oldId, "legacy-user"));
 		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND version=1 AND created_at IS NOT NULL AND updated_at IS NOT NULL", Integer.class, oldId));
 		assertEquals(Boolean.TRUE, jdbc.queryForObject("SELECT no_stress_mode FROM reader_users WHERE id=?", Boolean.class, oldOwner));
+		assertEquals(0L, jdbc.queryForObject("SELECT trash_seq FROM reader_users WHERE id=?", Long.class, oldOwner));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NULL AND trash_seq IS NULL", Integer.class, oldId));
 		assertEquals(Boolean.TRUE, jdbc.queryForObject("SELECT no_stress_mode FROM reader_users WHERE id=?", Boolean.class, secondOwner));
 		UUID user = UUID.randomUUID();
 		jdbc.update("INSERT INTO reader_users (id, email, email_verified) VALUES (?, ?, ?)", user, "alice@example.test", true);

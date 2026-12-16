@@ -29,9 +29,9 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -43,17 +43,19 @@ import org.springframework.web.bind.annotation.RestController;
 		content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
 @ApiResponse(responseCode = "503", description = "Serviço de persistência indisponível",
 		content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
-@Tag(name = "Arquivos privados", description = "SHA-256 hexadecimal minúsculo. Limites padrão IMAGE 10 MiB/4096 px, PDF 25 MiB, COVER 2 MiB/2048 px, THUMBNAIL 512 KiB/512 px. Cota 512 MiB inclui reservas. noteId opcional vincula o arquivo a uma nota própria sem impedir sobrevivência em exclusão da nota. Erros Problem Details: 400 tamanho/checksum/parâmetro, 401 autenticação, 404 arquivo, origem ou nota ausente/alheia/legada, 409 cota/estado/divergência entre noteId e sourceId, 413 limite, 415 formato/dimensões, 503 armazenamento.")
+@Tag(name = "Arquivos privados", description = "SHA-256 hexadecimal minúsculo. Limites padrão IMAGE 10 MiB/4096 px, PDF 25 MiB, COVER 2 MiB/2048 px, THUMBNAIL 512 KiB/512 px. Cota 512 MiB inclui reservas. noteId opcional vincula o arquivo a uma nota própria. Na lixeira o arquivo continua acessível; a exclusão definitiva da nota apaga os arquivos com esse noteId. Erros Problem Details: 400 tamanho/checksum/parâmetro, 401 autenticação, 404 arquivo, origem ou nota ausente/alheia/legada, 409 cota/estado/divergência entre noteId e sourceId, 413 limite, 415 formato/dimensões, 503 armazenamento.")
 @Profile("!legacy")
 @ConditionalOnProperty(name = "reader.files.enabled", havingValue = "true")
 final class FilesController {
 	private final FileStorage storage;
 	private final FileCatalog files;
 	private final JdbcTemplate jdbc;
-	FilesController(FileStorage storage, FileCatalog files, JdbcTemplate jdbc) {
+	private final TransactionTemplate transactions;
+	FilesController(FileStorage storage, FileCatalog files, JdbcTemplate jdbc, TransactionTemplate transactions) {
 		this.storage = storage;
 		this.files = files;
 		this.jdbc = jdbc;
+		this.transactions = transactions;
 	}
 	private UUID owner(Authentication auth) {
 		if (auth != null && auth.getPrincipal() instanceof ProductPrincipal principal) return principal.userId();
@@ -130,14 +132,11 @@ final class FilesController {
 			description = "UUID do arquivo. Obrigatório quando noStressMode está ligado.", schema = @Schema(type = "string")))
 	void delete(Authentication auth, @PathVariable UUID id, @RequestHeader(value = "X-Confirm-Delete", required = false) String confirmation) {
 		UUID owner = owner(auth);
-		List<Boolean> modes = jdbc.query("SELECT no_stress_mode FROM reader_users WHERE id=?", (rs, n) -> rs.getBoolean(1), owner);
-		if (modes.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-		if (confirmation == null) {
-			if (Boolean.TRUE.equals(modes.getFirst())) throw new ResponseStatusException(HttpStatus.PRECONDITION_REQUIRED);
-		} else if (!id.toString().equalsIgnoreCase(confirmation)) {
-			throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED);
-		}
-		files.remove(owner, id);
+		transactions.executeWithoutResult(status -> {
+			NotesController.lockAccount(jdbc, owner);
+			DeleteConfirmation.require(jdbc, owner, id, confirmation);
+			files.remove(owner, id);
+		});
 	}
 	@ApiResponse(responseCode = "404", description = "Recurso ausente ou de outra conta", content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
 	@ApiResponse(responseCode = "409", description = "Cota insuficiente ou estado incompatível", content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))

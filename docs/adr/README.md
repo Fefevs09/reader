@@ -33,4 +33,6 @@ Quando uma decisão for substituída, preserve o histórico e faça referência 
 
 [0005 — Arquivos privados com staging e publicação validada](0005-arquivos-privados.md)
 
-[0006 — Lixeira, retenção, histórico de versões de notas e confirmação de exclusão definitiva](0006-lixeira-retencao-e-versoes-de-notas.md) (proposta; esta entrega implementa datas, edição e histórico)
+[0006 — Lixeira, retenção, histórico de versões de notas e confirmação de exclusão definitiva](0006-lixeira-retencao-e-versoes-de-notas.md) (proposta)
+
+[0007 — Exclusão definitiva de nota remove os arquivos vinculados](0007-exclusao-de-nota-remove-arquivos.md) (proposta)

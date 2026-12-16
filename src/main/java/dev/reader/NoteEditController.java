@@ -31,7 +31,7 @@ import tools.jackson.databind.JsonNode;
 @RequestMapping("/api/notes")
 @SecurityRequirement(name = "bearerAuth")
 final class NoteEditController {
-	private static final String SELECT_NOTE = "SELECT id, content, created_at, updated_at, version FROM notes WHERE owner_user_id = ? AND id = ?";
+	private static final String SELECT_NOTE = "SELECT id, content, created_at, updated_at, version FROM notes WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL";
 	private final JdbcTemplate jdbc;
 	private final TransactionTemplate transactions;
 	private final int maxHistory;
@@ -64,7 +64,7 @@ final class NoteEditController {
 			int next = current.version() + 1;
 			jdbc.update("INSERT INTO note_versions (note_id, version, content, created_at) VALUES (?, ?, ?, ?)",
 					noteId, current.version(), current.content(), Timestamp.from(current.updatedAt()));
-			if (jdbc.update("UPDATE notes SET content = ?, updated_at = ?, version = ? WHERE owner_user_id = ? AND id = ?",
+			if (jdbc.update("UPDATE notes SET content = ?, updated_at = ?, version = ? WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL",
 					content, Timestamp.from(NotesController.now()), next, owner, noteId) == 0) {
 				throw new ResponseStatusException(HttpStatus.NOT_FOUND);
 			}
