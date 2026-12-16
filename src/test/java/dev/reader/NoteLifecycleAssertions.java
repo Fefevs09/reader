@@ -214,6 +214,12 @@ final class NoteLifecycleAssertions {
 		var edit = request(port, "PUT", location, "{\"content\":\"changed\"}", basic, "application/json", null);
 		assertEquals(403, edit.statusCode());
 		assertProblem(edit, 403);
+		var versions = request(port, "GET", location + "/versions", null, basic, null, null);
+		assertProblem(versions, 404);
+		var oneVersion = request(port, "GET", location + "/versions/1", null, basic, null, null);
+		assertProblem(oneVersion, 404);
+		var restore = request(port, "POST", location + "/versions/1/restore", null, basic, null, null);
+		assertProblem(restore, 403);
 		assertEquals("legacy text", jdbc.queryForObject("SELECT content FROM notes WHERE id=? AND owner=?", String.class, id, username));
 		assertEquals(1, jdbc.queryForObject("SELECT version FROM notes WHERE id=?", Integer.class, id));
 		assertEquals(0, countVersions(jdbc, id));
