@@ -1,6 +1,7 @@
 package dev.reader;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Timestamp;
@@ -10,12 +11,16 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+@ExtendWith(OutputCaptureExtension.class)
 class NoteLifecycleTest {
 	@Test
 	void productNotesCanBeEditedAndKeepBoundedHistory() throws Exception {
@@ -64,7 +69,8 @@ class NoteLifecycleTest {
 				{"reader.trash.purge-ms", "999"},
 				{"reader.trash.purge-initial-delay-ms", "999"},
 				{"reader.trash.empty-token-seconds", "0"},
-				{"reader.trash.empty-token-seconds", "3601"}}) {
+				{"reader.trash.empty-token-seconds", "3601"},
+				{"reader.account.delete-confirmation-grace-until", "tomorrow"}}) {
 			ConfigurableApplicationContext app = null;
 			RuntimeException failure = null;
 			try {
@@ -77,6 +83,32 @@ class NoteLifecycleTest {
 			}
 			if (app != null) app.close();
 			assertTrue(failure != null && causedBy(failure, setting[0]), setting[0] + "=" + setting[1] + " " + failure);
+		}
+	}
+
+	@Test
+	void pastGraceStillRequiresConfirmation() throws Exception {
+		try (var app = start(Map.of(
+				"server.port", "0",
+				"spring.datasource.url", "jdbc:h2:mem:grace-past",
+				"reader.account.delete-confirmation-grace-until", Instant.now().minus(1, ChronoUnit.DAYS).toString()))) {
+			NoteLifecycleAssertions.assertClosedGrace(((WebServerApplicationContext) app).getWebServer().getPort(), app.getBean(JdbcTemplate.class));
+		}
+	}
+
+	@Test
+	void unconfirmedDeletionDuringGraceDoesNotLogIdentifiers(CapturedOutput output) throws Exception {
+		try (var app = start(Map.of(
+				"server.port", "0",
+				"spring.datasource.url", "jdbc:h2:mem:grace-open",
+				"reader.account.delete-confirmation-grace-until", Instant.now().plus(2, ChronoUnit.DAYS).toString()))) {
+			String[] identity = NoteLifecycleAssertions.assertOpenGrace(((WebServerApplicationContext) app).getWebServer().getPort(), app.getBean(JdbcTemplate.class));
+			String log = output.toString();
+			int found = 0;
+			for (int from = 0; (from = log.indexOf("account.delete.unconfirmed", from)) >= 0; from++) found++;
+			assertEquals(1, found);
+			assertFalse(log.contains(identity[0]));
+			assertFalse(log.contains(identity[1]));
 		}
 	}
 

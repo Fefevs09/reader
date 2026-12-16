@@ -266,7 +266,8 @@ class GoogleAuthIntegrationTest {
 				.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
 	}
 	private HttpResponse<String> authenticatedDelete(String path, String access) throws Exception {
-		return http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).header("Authorization", "Bearer " + access).DELETE().build(), HttpResponse.BodyHandlers.ofString());
+		String id = json.readTree(get("/api/me", access).body()).path("id").asText();
+		return http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).header("Authorization", "Bearer " + access).header("X-Confirm-Delete", id).DELETE().build(), HttpResponse.BodyHandlers.ofString());
 	}
 	private String token(RSAKey signer, String nonce, String subject, String email, String issuer, String audience, String azp, int seconds, boolean verified, String hd) throws Exception {
 		var claims = new JWTClaimsSet.Builder().issuer(issuer).audience(audience).subject(subject).expirationTime(Date.from(Instant.now().plusSeconds(seconds)))

@@ -190,7 +190,7 @@ class FileStorageIntegrationTest {
 				assertEquals(404, http.send(HttpRequest.newBuilder(URI.create(pdfDownload)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode());
 				assertEquals(204, send(deleteFile(path, token)).statusCode());
 				verifyRetentionPurge(app.getBean(TrashPurge.class), owner, storage, client, db, data);
-				assertEquals(204, send(HttpRequest.newBuilder(URI.create(base.replace("/files", "/me"))).header("Authorization", "Bearer " + token).DELETE()).statusCode());
+				assertEquals(204, send(HttpRequest.newBuilder(URI.create(base.replace("/files", "/me"))).header("Authorization", "Bearer " + token).header("X-Confirm-Delete", owner.toString()).DELETE()).statusCode());
 				assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM notes WHERE owner_user_id=?", Integer.class, owner));
 				assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM reader_files WHERE owner_id=?", Integer.class, owner));
 				assertTrue(db.queryForObject("SELECT COUNT(*) FROM file_deletions", Integer.class) > 0);
