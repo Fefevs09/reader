@@ -192,13 +192,14 @@ class FileStorageIntegrationTest {
 				assertEquals(404, http.send(HttpRequest.newBuilder(URI.create(pdfDownload)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode());
 				assertEquals(204, send(deleteFile(path, token)).statusCode());
 				verifyRetentionPurge(app.getBean(TrashPurge.class), owner, storage, client, db, data);
+				var locks = app.getBean(FlippingAccountLockBoundary.class);
 				UUID seamFile = verifyRoundTrip(FileStorage.Category.IMAGE, "image/png", data, null, null, true);
-				AccountLockBoundaryOverride.flipOwner.set(owner);
+				locks.arm(owner);
 				try {
 					var seamDelete = send(HttpRequest.newBuilder(URI.create(base + "/" + seamFile)).header("Authorization", "Bearer " + token).DELETE());
 					assertEquals(204, seamDelete.statusCode(), seamDelete.body());
 				} finally {
-					AccountLockBoundaryOverride.flipOwner.set(null);
+					locks.clear();
 				}
 				assertEquals(404, send(req("/" + seamFile, token).GET()).statusCode());
 				assertEquals(204, send(HttpRequest.newBuilder(URI.create(base.replace("/files", "/me"))).header("Authorization", "Bearer " + token).header("X-Confirm-Delete", owner.toString()).DELETE()).statusCode());

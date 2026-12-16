@@ -20,15 +20,17 @@ import org.springframework.web.server.ResponseStatusException;
 final class TrashPurge {
 	private final JdbcTemplate jdbc;
 	private final TransactionTemplate transactions;
+	private final AccountLockBoundary afterLock;
 	private final int retentionDays;
 
-	TrashPurge(JdbcTemplate jdbc, TransactionTemplate transactions,
+	TrashPurge(JdbcTemplate jdbc, TransactionTemplate transactions, AccountLockBoundary afterLock,
 			@Value("${reader.trash.retention-days:30}") int retentionDays,
 			@Value("${reader.trash.purge-ms:3600000}") long purgeMs,
 			@Value("${reader.trash.purge-initial-delay-ms:60000}") long initialDelayMs,
 			@Value("${reader.trash.empty-token-seconds:300}") int emptyTokenSeconds) {
 		this.jdbc = jdbc;
 		this.transactions = transactions;
+		this.afterLock = afterLock;
 		this.retentionDays = TrashStore.retentionDays(retentionDays);
 		TrashStore.purgeInterval(purgeMs);
 		TrashStore.purgeInitialDelay(initialDelayMs);
@@ -47,7 +49,7 @@ final class TrashPurge {
 		for (Item item : items) {
 			try {
 				transactions.executeWithoutResult(status -> {
-					NotesController.lockAccount(jdbc, item.owner());
+					NotesController.lockAccount(jdbc, item.owner(), afterLock);
 					if ("NOTE".equals(item.kind())) TrashStore.deleteNote(jdbc, item.owner(), item.id());
 					else TrashStore.deleteFolder(jdbc, item.owner(), item.id());
 				});

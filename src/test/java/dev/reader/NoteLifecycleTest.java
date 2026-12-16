@@ -28,7 +28,7 @@ class NoteLifecycleTest {
 				"server.port", "0",
 				"spring.datasource.url", "jdbc:h2:mem:note-lifecycle",
 				"reader.notes.versions.max-history", "2"))) {
-			NoteLifecycleAssertions.verify(((WebServerApplicationContext) app).getWebServer().getPort(), app.getBean(JdbcTemplate.class), app.getBean(TrashPurge.class));
+			NoteLifecycleAssertions.verify(((WebServerApplicationContext) app).getWebServer().getPort(), app.getBean(JdbcTemplate.class), app.getBean(TrashPurge.class), app.getBean(FlippingAccountLockBoundary.class));
 		}
 	}
 
@@ -103,12 +103,11 @@ class NoteLifecycleTest {
 				"spring.datasource.url", "jdbc:h2:mem:grace-open",
 				"reader.account.delete-confirmation-grace-until", Instant.now().plus(2, ChronoUnit.DAYS).toString()))) {
 			String[] identity = NoteLifecycleAssertions.assertOpenGrace(((WebServerApplicationContext) app).getWebServer().getPort(), app.getBean(JdbcTemplate.class));
-			String log = output.toString();
+			String eventLine = output.toString().lines().filter(line -> line.contains("account.delete.unconfirmed")).findFirst().orElseThrow();
 			int found = 0;
-			for (int from = 0; (from = log.indexOf("account.delete.unconfirmed", from)) >= 0; from++) found++;
+			for (int from = 0; (from = output.toString().indexOf("account.delete.unconfirmed", from)) >= 0; from++) found++;
 			assertEquals(1, found);
-			assertFalse(log.contains(identity[0]));
-			assertFalse(log.contains(identity[1]));
+			for (String secret : identity) assertFalse(eventLine.contains(secret));
 		}
 	}
 

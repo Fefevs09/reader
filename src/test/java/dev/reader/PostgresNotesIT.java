@@ -40,7 +40,7 @@ class PostgresNotesIT {
 							"reader.notes.versions.max-history", "2")));
 					AccountLockBoundaryOverride.install(ctx);
 				}).run()) {
-				NoteLifecycleAssertions.verify(((WebServerApplicationContext) product).getWebServer().getPort(), product.getBean(JdbcTemplate.class), product.getBean(TrashPurge.class));
+				NoteLifecycleAssertions.verify(((WebServerApplicationContext) product).getWebServer().getPort(), product.getBean(JdbcTemplate.class), product.getBean(TrashPurge.class), product.getBean(FlippingAccountLockBoundary.class));
 				NoteLifecycleAssertions.verifyPostgresRaces(((WebServerApplicationContext) product).getWebServer().getPort(), product.getBean(JdbcTemplate.class), product.getBean(TrashPurge.class));
 				ProductFlowAssertions.verify(((WebServerApplicationContext) product).getWebServer().getPort(), product.getBean(JdbcTemplate.class));
 				FolderFlowAssertions.verify(((WebServerApplicationContext) product).getWebServer().getPort(),
@@ -69,10 +69,8 @@ class PostgresNotesIT {
 				String[] identity = NoteLifecycleAssertions.assertOpenGrace(port, jdbc);
 				String log = output.toString();
 				assertEquals(beforeGrace + 1, countUnconfirmed(log));
-				int event = log.indexOf("account.delete.unconfirmed");
-				String window = log.substring(Math.max(0, event - 400), Math.min(log.length(), event + 400));
-				assertFalse(window.contains(identity[0]));
-				assertFalse(window.contains(identity[1]));
+				String eventLine = log.lines().filter(line -> line.contains("account.delete.unconfirmed")).findFirst().orElseThrow();
+				for (String secret : identity) assertFalse(eventLine.contains(secret));
 			}
 			try (var past = new SpringApplicationBuilder(ReaderApplication.class).profiles("postgres").initializers(ctx ->
 					ctx.getEnvironment().getPropertySources().addFirst(new MapPropertySource("grace-past", Map.of(

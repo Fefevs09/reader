@@ -51,11 +51,13 @@ final class FilesController {
 	private final FileCatalog files;
 	private final JdbcTemplate jdbc;
 	private final TransactionTemplate transactions;
-	FilesController(FileStorage storage, FileCatalog files, JdbcTemplate jdbc, TransactionTemplate transactions) {
+	private final AccountLockBoundary afterLock;
+	FilesController(FileStorage storage, FileCatalog files, JdbcTemplate jdbc, TransactionTemplate transactions, AccountLockBoundary afterLock) {
 		this.storage = storage;
 		this.files = files;
 		this.jdbc = jdbc;
 		this.transactions = transactions;
+		this.afterLock = afterLock;
 	}
 	private UUID owner(Authentication auth) {
 		if (auth != null && auth.getPrincipal() instanceof ProductPrincipal principal) return principal.userId();
@@ -133,7 +135,7 @@ final class FilesController {
 	void delete(Authentication auth, @PathVariable UUID id, @RequestHeader(value = "X-Confirm-Delete", required = false) String confirmation) {
 		UUID owner = owner(auth);
 		transactions.executeWithoutResult(status -> {
-			NotesController.lockAccount(jdbc, owner);
+			NotesController.lockAccount(jdbc, owner, afterLock);
 			DeleteConfirmation.require(jdbc, owner, id, confirmation);
 			files.remove(owner, id);
 		});
