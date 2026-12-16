@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -147,6 +148,7 @@ class FileStorageIntegrationTest {
 				UUID accountLinkedId = verifyNoteLinks(owner, other, id, accountNote, files, storage, db, data, pdf);
 				verifyQueryValidation(id, accountNote, data, sha);
 				verifyOpenApiSchemas(apiDoc, id, accountLinkedId, accountNote, data, sha);
+				verifyDeleteConfirmation(upload);
 				verifyReserveNoteDeleteRace(owner, storage, db, data);
 
 				activeFinalization(owner, files, storage, db, data);
@@ -155,7 +157,7 @@ class FileStorageIntegrationTest {
 				var source = new FileStorage.Upload(FileStorage.Category.COVER, "image/png", data.length, sha, id, null);
 				var related = json(post("/uploads", JSON.writeValueAsString(source)), 201);
 				var pdfDownload = json(post("/" + pdfId + "/download-url", ""), 200).path("url").asText();
-				assertEquals(204, send(req("/" + related.path("id").asText(), token).DELETE()).statusCode());
+				assertEquals(204, send(deleteFile("/" + related.path("id").asText(), token)).statusCode());
 				assertEquals(415, direct(corrupt, FilePayload.sha256(corrupt)));
 				assertEquals(400, direct(data, "0".repeat(64)));
 				var wrongSize = json(post("/uploads", upload), 201);
@@ -182,10 +184,10 @@ class FileStorageIntegrationTest {
 				assertEquals(404, send(req("/" + pending, token).GET()).statusCode());
 				assertEquals(usedBeforeRace, json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong());
 
-				for (UUID extra : List.of(jpegId, pngId, pdfId, thumbId)) assertEquals(204, send(req("/" + extra, token).DELETE()).statusCode());
+				for (UUID extra : List.of(jpegId, pngId, pdfId, thumbId)) assertEquals(204, send(deleteFile("/" + extra, token)).statusCode());
 				storage.clean();
 				assertEquals(404, http.send(HttpRequest.newBuilder(URI.create(pdfDownload)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode());
-				assertEquals(204, send(req(path, token).DELETE()).statusCode());
+				assertEquals(204, send(deleteFile(path, token)).statusCode());
 				assertEquals(204, send(HttpRequest.newBuilder(URI.create(base.replace("/files", "/me"))).header("Authorization", "Bearer " + token).DELETE()).statusCode());
 				assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM notes WHERE owner_user_id=?", Integer.class, owner));
 				assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM reader_files WHERE owner_id=?", Integer.class, owner));
@@ -273,9 +275,9 @@ class FileStorageIntegrationTest {
 		for (String targetPath : List.of(path, pendingPath)) {
 			for (String endpoint : List.of(targetPath, targetPath + "/content")) assertEquals(404, send(req(endpoint, foreign).GET()).statusCode());
 			for (String endpoint : List.of(targetPath + "/complete", targetPath + "/download-url")) assertEquals(404, send(req(endpoint, foreign).POST(HttpRequest.BodyPublishers.noBody())).statusCode());
-			assertEquals(404, send(req(targetPath, foreign).DELETE()).statusCode());
+			assertEquals(404, send(deleteFile(targetPath, foreign)).statusCode());
 		}
-		assertEquals(204, send(req(pendingPath, token).DELETE()).statusCode());
+		assertEquals(204, send(deleteFile(pendingPath, token)).statusCode());
 		var source = new FileStorage.Upload(FileStorage.Category.COVER, "image/png", data.length, sha, id, null);
 		assertEquals(404, send(req("/uploads", foreign).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(source)))).statusCode());
 		assertEquals(404, send(req("?category=THUMBNAIL&sourceId=" + id, foreign).header("Content-Type", "image/png").header("X-Content-SHA256", sha)
@@ -341,7 +343,7 @@ class FileStorageIntegrationTest {
 
 		UUID recoveredId = verifyRoundTrip(FileStorage.Category.PDF, "application/pdf", pdf, null, null, false);
 		assertEquals(activeBytes + pdf.length, json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong());
-		assertEquals(204, send(req("/" + recoveredId, token).DELETE()).statusCode());
+		assertEquals(204, send(deleteFile("/" + recoveredId, token)).statusCode());
 		storage.clean();
 		assertEquals(activeBytes, json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong());
 	}
@@ -441,7 +443,7 @@ class FileStorageIntegrationTest {
 		assertEquals(quotaBeforeNoteDelete + data.length, json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong());
 
 		for (UUID temporary : List.of(noteADirect, noteAUpload, noteBFile, sameNoteChild, omittedNoteChild, fromUnlinkedSource, finalizingId)) {
-			assertEquals(204, send(req("/" + temporary, token).DELETE()).statusCode());
+			assertEquals(204, send(deleteFile("/" + temporary, token)).statusCode());
 		}
 		storage.clean();
 		return accountLinked;
@@ -482,7 +484,7 @@ class FileStorageIntegrationTest {
 					UUID fileId = UUID.fromString(JSON.readTree(res.body()).path("id").asText());
 					assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM reader_files WHERE id=? AND note_id IS NULL", Integer.class, fileId));
 					if (direct) verifyContentAndSignedGet("/" + fileId, "image/png", data);
-					assertEquals(204, send(req("/" + fileId, token).DELETE()).statusCode());
+					assertEquals(204, send(deleteFile("/" + fileId, token)).statusCode());
 				} else {
 					assertEquals(baselineFiles, db.queryForObject("SELECT COUNT(*) FROM reader_files", Integer.class));
 					assertEquals(deletionsBefore, db.queryForObject("SELECT COUNT(*) FROM file_deletions", Integer.class));
@@ -587,6 +589,45 @@ class FileStorageIntegrationTest {
 	private HttpRequest.Builder req(String path, String bearer) {
 		return HttpRequest.newBuilder(URI.create(base + path)).header("Authorization", "Bearer " + bearer);
 	}
+	private HttpRequest.Builder deleteFile(String path, String bearer) {
+		String id = path.startsWith("/") ? path.substring(1) : path;
+		return req("/" + id, bearer).header("X-Confirm-Delete", id).DELETE();
+	}
+	private void verifyDeleteConfirmation(String upload) throws Exception {
+		String id = json(post("/uploads", upload), 201).path("id").asText();
+		long used = json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong();
+		var missing = send(req("/" + id, token).DELETE());
+		assertConfirmation(missing, 428, "Precondition Required", "Confirm the permanent deletion with the X-Confirm-Delete header.");
+		assertEquals(200, send(req("/" + id, token).GET()).statusCode());
+		assertEquals(used, json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong());
+		var wrong = send(req("/" + id, token).header("X-Confirm-Delete", UUID.randomUUID().toString()).DELETE());
+		assertConfirmation(wrong, 412, "Precondition Failed", "The deletion confirmation does not match or has expired.");
+		assertEquals(200, send(req("/" + id, token).GET()).statusCode());
+		assertEquals(204, send(req("/" + id, token).header("X-Confirm-Delete", id.toUpperCase(Locale.ROOT)).DELETE()).statusCode());
+		assertEquals(404, send(deleteFile("/" + id, token)).statusCode());
+		var off = send(HttpRequest.newBuilder(URI.create(base.replace("/files", "/me"))).header("Authorization", "Bearer " + token)
+				.header("Content-Type", "application/json").method("PATCH", HttpRequest.BodyPublishers.ofString("{\"noStressMode\":false}")));
+		assertFalse(json(off, 200).path("noStressMode").asBoolean());
+		String open = json(post("/uploads", upload), 201).path("id").asText();
+		assertEquals(204, send(req("/" + open, token).DELETE()).statusCode());
+		String kept = json(post("/uploads", upload), 201).path("id").asText();
+		long keptQuota = json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong();
+		var mismatch = send(req("/" + kept, token).header("X-Confirm-Delete", UUID.randomUUID().toString()).DELETE());
+		assertConfirmation(mismatch, 412, "Precondition Failed", "The deletion confirmation does not match or has expired.");
+		assertEquals(200, send(req("/" + kept, token).GET()).statusCode());
+		assertEquals(keptQuota, json(send(req("/quota", token).GET()), 200).path("usedBytes").asLong());
+		assertEquals(204, send(req("/" + kept, token).DELETE()).statusCode());
+		assertTrue(json(send(HttpRequest.newBuilder(URI.create(base.replace("/files", "/me"))).header("Authorization", "Bearer " + token)
+				.header("Content-Type", "application/json").method("PATCH", HttpRequest.BodyPublishers.ofString("{\"noStressMode\":true}"))), 200).path("noStressMode").asBoolean());
+	}
+	private void assertConfirmation(HttpResponse<String> response, int status, String title, String detail) {
+		assertEquals(status, response.statusCode(), response.body());
+		assertTrue(response.headers().firstValue("Content-Type").orElse("").startsWith("application/problem+json"), response.body());
+		assertTrue(response.body().contains("\"type\":\"about:blank\""), response.body());
+		assertTrue(response.body().contains("\"title\":\"" + title + "\""), response.body());
+		assertTrue(response.body().contains("\"detail\":\"" + detail + "\""), response.body());
+		assertFalse(response.body().toLowerCase(Locale.ROOT).contains("sign-in"), response.body());
+	}
 	private HttpResponse<String> post(String path, String body) throws Exception {
 		return send(req(path, token).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)));
 	}
@@ -658,6 +699,8 @@ class FileStorageIntegrationTest {
 				uploadSchema.path("required").valueStream().map(JsonNode::asText).sorted().toList());
 		assertEquals("^[0-9a-f]{64}$", metadataSchema.path("properties").path("sha256").path("pattern").asText());
 		assertEquals("^[0-9a-f]{64}$", uploadSchema.path("properties").path("sha256").path("pattern").asText());
+		assertTrue(apiDoc.path("paths").path("/api/files/{id}").path("delete").path("parameters").valueStream()
+				.anyMatch(parameter -> "X-Confirm-Delete".equals(parameter.path("name").asText())));
 
 		JsonNode listResponseSchema = mediaSchema(apiDoc.path("paths").path("/api/files").path("get").path("responses").path("200"));
 		JsonNode getResponseSchema = mediaSchema(apiDoc.path("paths").path("/api/files/{id}").path("get").path("responses").path("200"));
@@ -671,7 +714,7 @@ class FileStorageIntegrationTest {
 				.header("Content-Type", "image/png").header("X-Content-SHA256", sha)
 				.POST(HttpRequest.BodyPublishers.ofByteArray(data))), 201);
 		assertSchema(apiDoc, metadataSchema, childMeta, true);
-		assertEquals(204, send(req("/" + childMeta.path("id").asText(), token).DELETE()).statusCode());
+		assertEquals(204, send(deleteFile("/" + childMeta.path("id").asText(), token)).statusCode());
 
 		// Valid Upload payloads (omitted, null, and UUID links) must satisfy Upload schema and succeed over HTTP.
 		for (String validBody : List.of(
@@ -680,7 +723,7 @@ class FileStorageIntegrationTest {
 				JSON.writeValueAsString(new FileStorage.Upload(FileStorage.Category.THUMBNAIL, "image/png", data.length, sha, unlinkedId, noteId)))) {
 			assertSchema(apiDoc, uploadRequestSchema, JSON.readTree(validBody), true);
 			var created = json(post("/uploads", validBody), 201);
-			assertEquals(204, send(req("/" + created.path("id").asText(), token).DELETE()).statusCode());
+			assertEquals(204, send(deleteFile("/" + created.path("id").asText(), token)).statusCode());
 		}
 
 		// Negative Upload payloads ({} and missing required fields) must fail Draft 2020-12 schema AND HTTP 400.

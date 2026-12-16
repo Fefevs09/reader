@@ -28,8 +28,10 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -47,7 +49,12 @@ import org.springframework.web.bind.annotation.RestController;
 final class FilesController {
 	private final FileStorage storage;
 	private final FileCatalog files;
-	FilesController(FileStorage storage, FileCatalog files) { this.storage = storage; this.files = files; }
+	private final JdbcTemplate jdbc;
+	FilesController(FileStorage storage, FileCatalog files, JdbcTemplate jdbc) {
+		this.storage = storage;
+		this.files = files;
+		this.jdbc = jdbc;
+	}
 	private UUID owner(Authentication auth) {
 		if (auth != null && auth.getPrincipal() instanceof ProductPrincipal principal) return principal.userId();
 		throw FileCatalog.error(HttpStatus.UNAUTHORIZED);
@@ -114,10 +121,24 @@ final class FilesController {
 	@GetMapping("/{id}")
 	FileCatalog.Metadata metadata(Authentication auth, @PathVariable UUID id) { return files.get(owner(auth), id).file(); }
 	@ApiResponse(responseCode = "404", description = "Recurso ausente ou de outra conta", content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
+	@ApiResponse(responseCode = "412", description = "Confirmação divergente", content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
+	@ApiResponse(responseCode = "428", description = "Confirmação ausente", content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
 	@ApiResponse(responseCode = "204", description = "Arquivo removido", content = @Content)
 	@DeleteMapping("/{id}")
 	@ResponseStatus(HttpStatus.NO_CONTENT)
-	void delete(Authentication auth, @PathVariable UUID id) { files.remove(owner(auth), id); }
+	@Operation(parameters = @Parameter(name = "X-Confirm-Delete", in = ParameterIn.HEADER, required = false,
+			description = "UUID do arquivo. Obrigatório quando noStressMode está ligado.", schema = @Schema(type = "string")))
+	void delete(Authentication auth, @PathVariable UUID id, @RequestHeader(value = "X-Confirm-Delete", required = false) String confirmation) {
+		UUID owner = owner(auth);
+		List<Boolean> modes = jdbc.query("SELECT no_stress_mode FROM reader_users WHERE id=?", (rs, n) -> rs.getBoolean(1), owner);
+		if (modes.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+		if (confirmation == null) {
+			if (Boolean.TRUE.equals(modes.getFirst())) throw new ResponseStatusException(HttpStatus.PRECONDITION_REQUIRED);
+		} else if (!id.toString().equalsIgnoreCase(confirmation)) {
+			throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED);
+		}
+		files.remove(owner, id);
+	}
 	@ApiResponse(responseCode = "404", description = "Recurso ausente ou de outra conta", content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
 	@ApiResponse(responseCode = "409", description = "Cota insuficiente ou estado incompatível", content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
 	@GetMapping("/{id}/content")

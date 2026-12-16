@@ -99,6 +99,7 @@ class DocsIntegrationTest {
 			for (String field : new String[] {"id", "content", "createdAt", "updatedAt", "version"}) {
 				assertTrue(api.path("components").path("schemas").path("NoteResponse").path("properties").has(field), field);
 			}
+			assertEquals("boolean", api.path("components").path("schemas").path("ProfileView").path("properties").path("noStressMode").path("type").asText());
 			String config = get(client, port, "/v3/api-docs/swagger-config", true).body();
 			assertFalse(config.contains("validator.swagger.io"));
 			assertFalse(config.contains("\"persistAuthorization\":true"));

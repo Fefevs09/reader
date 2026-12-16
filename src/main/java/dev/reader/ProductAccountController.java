@@ -27,7 +27,7 @@ import tools.jackson.databind.JsonNode;
 @RequestMapping("/api/me")
 @SecurityRequirement(name = "bearerAuth")
 final class ProductAccountController {
-	record ProfileView(UUID id, String email, boolean emailVerified, String displayName) {}
+	record ProfileView(UUID id, String email, boolean emailVerified, String displayName, boolean noStressMode) {}
 	record SessionView(UUID id, Instant authenticatedAt, Instant idleExpiresAt, Instant absoluteExpiresAt, boolean current) {}
 	private final JdbcTemplate jdbc;
 	private final TransactionTemplate transactions;
@@ -43,19 +43,36 @@ final class ProductAccountController {
 	@GetMapping
 	ProfileView profile(Authentication auth) {
 		var user = principal(auth);
-		List<ProfileView> rows = jdbc.query("SELECT id,email,email_verified,display_name FROM reader_users WHERE id=?",
-				(rs, n) -> new ProfileView(rs.getObject("id", UUID.class), rs.getString("email"), rs.getBoolean("email_verified"), rs.getString("display_name")), user.userId());
+		List<ProfileView> rows = jdbc.query("SELECT id,email,email_verified,display_name,no_stress_mode FROM reader_users WHERE id=?",
+				(rs, n) -> new ProfileView(rs.getObject("id", UUID.class), rs.getString("email"), rs.getBoolean("email_verified"), rs.getString("display_name"), rs.getBoolean("no_stress_mode")), user.userId());
 		return rows.stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
 	}
 
 	@PatchMapping(consumes = "application/json")
 	ProfileView update(Authentication auth, @RequestBody JsonNode body) {
-		if (!body.isObject() || body.size() != 1 || !body.has("displayName")) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-		JsonNode field = body.get("displayName");
-		if (!field.isNull() && !field.isTextual()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-		String name = field.isNull() ? null : field.textValue();
-		if (name != null && !validName(name)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-		if (jdbc.update("UPDATE reader_users SET display_name=? WHERE id=?", name, principal(auth).userId()) == 0) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+		if (!body.isObject() || body.isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+		boolean hasName = body.has("displayName");
+		boolean hasMode = body.has("noStressMode");
+		if ((!hasName && !hasMode) || body.size() != (hasName ? 1 : 0) + (hasMode ? 1 : 0)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+		String name = null;
+		if (hasName) {
+			JsonNode field = body.get("displayName");
+			if (!field.isNull() && !field.isTextual()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+			name = field.isNull() ? null : field.textValue();
+			if (name != null && !validName(name)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+		}
+		Boolean mode = null;
+		if (hasMode) {
+			JsonNode field = body.get("noStressMode");
+			if (!field.isBoolean()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+			mode = field.booleanValue();
+		}
+		UUID userId = principal(auth).userId();
+		int updated = hasName && hasMode
+				? jdbc.update("UPDATE reader_users SET display_name=?, no_stress_mode=? WHERE id=?", name, mode, userId)
+				: hasName ? jdbc.update("UPDATE reader_users SET display_name=? WHERE id=?", name, userId)
+				: jdbc.update("UPDATE reader_users SET no_stress_mode=? WHERE id=?", mode, userId);
+		if (updated == 0) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
 		return profile(auth);
 	}
 

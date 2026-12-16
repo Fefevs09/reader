@@ -1,0 +1,1 @@
+ALTER TABLE reader_users ADD COLUMN no_stress_mode BOOLEAN NOT NULL DEFAULT TRUE;
