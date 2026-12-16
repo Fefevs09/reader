@@ -30,7 +30,7 @@ final class NoteLifecycleAssertions {
 	private static final JsonMapper JSON = JsonMapper.builder().build();
 	private static final String TIMESTAMP = "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z";
 
-	static void verify(int port, JdbcTemplate jdbc, TrashPurge purge) throws Exception {
+	static void verify(int port, JdbcTemplate jdbc, TrashPurge purge, FlippingAccountLockBoundary locks) throws Exception {
 		var encoder = Pbkdf2PasswordEncoder.defaultsForSpringSecurity_v5_8();
 		UUID alice = UUID.randomUUID();
 		UUID bob = UUID.randomUUID();
@@ -117,8 +117,9 @@ final class NoteLifecycleAssertions {
 		assertTrue(countVersions(jdbc, noteId) > 0);
 		assertTrue(countVersions(jdbc, rotatedId) > 0);
 		assertNoteTrash(port, jdbc, alice, bob, aliceToken, bobToken);
-		assertEmptyTrash(port, jdbc, purge);
-		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(aliceToken), null, null).statusCode());
+		assertEmptyTrash(port, jdbc, purge, locks);
+		assertAccountDeletion(port, jdbc, locks);
+		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(aliceToken), null, null, alice.toString()).statusCode());
 		assertEquals(0, countVersions(jdbc, noteId));
 		assertEquals(0, countVersions(jdbc, rotatedId));
 		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? OR owner_user_id=?", Integer.class, noteId, alice));
@@ -298,7 +299,7 @@ final class NoteLifecycleAssertions {
 		assertEquals(200, request(port, "PATCH", "/api/me", "{\"noStressMode\":true}", bearer(aliceToken), "application/json", null).statusCode());
 	}
 
-	private static void assertEmptyTrash(int port, JdbcTemplate jdbc, TrashPurge purge) throws Exception {
+	private static void assertEmptyTrash(int port, JdbcTemplate jdbc, TrashPurge purge, FlippingAccountLockBoundary locks) throws Exception {
 		var encoder = Pbkdf2PasswordEncoder.defaultsForSpringSecurity_v5_8();
 		UUID user = UUID.randomUUID();
 		UUID other = UUID.randomUUID();
@@ -392,11 +393,11 @@ final class NoteLifecycleAssertions {
 		assertEquals(200, request(port, "PATCH", "/api/me", "{\"noStressMode\":true}", bearer(token), "application/json", null).statusCode());
 		UUID locked = note(port, token, "locked");
 		trash(port, token, locked);
-		AccountLockBoundaryOverride.flipOwner.set(user);
+		locks.arm(user);
 		try {
 			assertEquals(204, request(port, "DELETE", "/api/trash", null, bearer(token), null, null).statusCode());
 		} finally {
-			AccountLockBoundaryOverride.flipOwner.set(null);
+			locks.clear();
 		}
 		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=?", Integer.class, locked));
 
@@ -428,8 +429,132 @@ final class NoteLifecycleAssertions {
 		purge.purge();
 		assertEquals(deletions + 1, jdbc.queryForObject("SELECT COUNT(*) FROM file_deletions", Long.class));
 		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=?", Integer.class, freshNote));
-		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(token), null, null).statusCode());
+		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(token), null, null, user.toString()).statusCode());
 		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM trash_empty_tokens WHERE owner_user_id=?", Integer.class, user));
+	}
+
+	private static void assertAccountDeletion(int port, JdbcTemplate jdbc, FlippingAccountLockBoundary locks) throws Exception {
+		var encoder = Pbkdf2PasswordEncoder.defaultsForSpringSecurity_v5_8();
+		UUID user = UUID.randomUUID();
+		jdbc.update("INSERT INTO reader_users (id,email,password_hash,email_verified) VALUES (?,?,?,?)", user, "delete-confirm@example.test", encoder.encode("delete-pass"), true);
+		var session = request(port, "POST", "/api/auth/login", "{\"email\":\"delete-confirm@example.test\",\"password\":\"delete-pass\"}", null, "application/json", null);
+		assertEquals(200, session.statusCode(), session.body());
+		String access = JSON.readTree(session.body()).path("accessToken").asText();
+		String refresh = JSON.readTree(session.body()).path("refreshToken").asText();
+		assertProblem(request(port, "DELETE", "/api/me", null, bearer(access), null, null), 428);
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM reader_users WHERE id=?", Integer.class, user));
+		assertProblem(request(port, "DELETE", "/api/me", null, bearer(access), null, null, UUID.randomUUID().toString()), 412);
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM reader_users WHERE id=?", Integer.class, user));
+		UUID sessionId = jdbc.queryForObject("SELECT id FROM auth_sessions WHERE user_id=? AND revoked_at IS NULL", UUID.class, user);
+		jdbc.update("UPDATE auth_sessions SET authenticated_at=? WHERE id=?", Timestamp.from(Instant.now().minusSeconds(1200)), sessionId);
+		var renewed = request(port, "POST", "/api/auth/refresh", "{\"refreshToken\":\"" + refresh + "\"}", null, "application/json", null);
+		assertEquals(200, renewed.statusCode(), renewed.body());
+		String renewedAccess = JSON.readTree(renewed.body()).path("accessToken").asText();
+		assertProblem(request(port, "DELETE", "/api/me", null, bearer(renewedAccess), null, null), 428);
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM reader_users WHERE id=?", Integer.class, user));
+		assertProblem(request(port, "DELETE", "/api/me", null, bearer(renewedAccess), null, null, user.toString()), 401);
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM reader_users WHERE id=?", Integer.class, user));
+		String recent = login(port, "delete-confirm@example.test", "delete-pass");
+		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(recent), null, null, user.toString()).statusCode());
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM reader_users WHERE id=?", Integer.class, user));
+
+		UUID open = UUID.randomUUID();
+		jdbc.update("INSERT INTO reader_users (id,email,password_hash,email_verified) VALUES (?,?,?,?)", open, "delete-open@example.test", encoder.encode("delete-pass"), true);
+		String openToken = login(port, "delete-open@example.test", "delete-pass");
+		assertEquals(200, request(port, "PATCH", "/api/me", "{\"noStressMode\":false}", bearer(openToken), "application/json", null).statusCode());
+		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(openToken), null, null).statusCode());
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM reader_users WHERE id=?", Integer.class, open));
+
+		UUID locked = UUID.randomUUID();
+		jdbc.update("INSERT INTO reader_users (id,email,password_hash,email_verified) VALUES (?,?,?,?)", locked, "delete-lock@example.test", encoder.encode("delete-pass"), true);
+		String lockedToken = login(port, "delete-lock@example.test", "delete-pass");
+		locks.arm(locked);
+		try {
+			assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(lockedToken), null, null).statusCode());
+		} finally {
+			locks.clear();
+		}
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM reader_users WHERE id=?", Integer.class, locked));
+
+		UUID seam = UUID.randomUUID();
+		jdbc.update("INSERT INTO reader_users (id,email,password_hash,email_verified) VALUES (?,?,?,?)", seam, "purge-seam@example.test", encoder.encode("delete-pass"), true);
+		String seamToken = login(port, "purge-seam@example.test", "delete-pass");
+		UUID trashed = note(port, seamToken, "seam");
+		trash(port, seamToken, trashed);
+		locks.arm(seam);
+		try {
+			assertEquals(204, request(port, "DELETE", "/api/trash/notes/" + trashed, null, bearer(seamToken), null, null).statusCode());
+		} finally {
+			locks.clear();
+		}
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=?", Integer.class, trashed));
+		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(seamToken), null, null).statusCode());
+
+		UUID folderUser = UUID.randomUUID();
+		jdbc.update("INSERT INTO reader_users (id,email,password_hash,email_verified) VALUES (?,?,?,?)", folderUser, "folder-seam@example.test", encoder.encode("delete-pass"), true);
+		String folderToken = login(port, "folder-seam@example.test", "delete-pass");
+		String trashedFolder = folder(port, folderToken, "Seam folder");
+		assertEquals(204, request(port, "DELETE", "/api/folders/" + trashedFolder, null, bearer(folderToken), null, null).statusCode());
+		locks.arm(folderUser);
+		try {
+			assertEquals(204, request(port, "DELETE", "/api/trash/folders/" + trashedFolder, null, bearer(folderToken), null, null).statusCode());
+		} finally {
+			locks.clear();
+		}
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM folders WHERE id=?", Integer.class, UUID.fromString(trashedFolder)));
+		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(folderToken), null, null).statusCode());
+
+		UUID upper = UUID.randomUUID();
+		jdbc.update("INSERT INTO reader_users (id,email,password_hash,email_verified) VALUES (?,?,?,?)", upper, "delete-upper@example.test", encoder.encode("delete-pass"), true);
+		String upperToken = login(port, "delete-upper@example.test", "delete-pass");
+		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(upperToken), null, null, upper.toString().toUpperCase(java.util.Locale.ROOT)).statusCode());
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM reader_users WHERE id=?", Integer.class, upper));
+	}
+
+	static void assertClosedGrace(int port, JdbcTemplate jdbc) throws Exception {
+		var encoder = Pbkdf2PasswordEncoder.defaultsForSpringSecurity_v5_8();
+		UUID user = UUID.randomUUID();
+		jdbc.update("INSERT INTO reader_users (id,email,password_hash,email_verified) VALUES (?,?,?,?)", user, "grace-past@example.test", encoder.encode("delete-pass"), true);
+		String token = login(port, "grace-past@example.test", "delete-pass");
+		assertProblem(request(port, "DELETE", "/api/me", null, bearer(token), null, null), 428);
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM reader_users WHERE id=?", Integer.class, user));
+		assertEquals(200, request(port, "PATCH", "/api/me", "{\"noStressMode\":false}", bearer(token), "application/json", null).statusCode());
+		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(token), null, null).statusCode());
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM reader_users WHERE id=?", Integer.class, user));
+	}
+
+	static String[] assertOpenGrace(int port, JdbcTemplate jdbc) throws Exception {
+		var encoder = Pbkdf2PasswordEncoder.defaultsForSpringSecurity_v5_8();
+		UUID open = UUID.randomUUID();
+		jdbc.update("INSERT INTO reader_users (id,email,password_hash,email_verified) VALUES (?,?,?,?)", open, "grace-off@example.test", encoder.encode("delete-pass"), true);
+		String openToken = login(port, "grace-off@example.test", "delete-pass");
+		assertEquals(200, request(port, "PATCH", "/api/me", "{\"noStressMode\":false}", bearer(openToken), "application/json", null).statusCode());
+		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(openToken), null, null).statusCode());
+		UUID user = UUID.randomUUID();
+		String email = "grace-open@example.test";
+		jdbc.update("INSERT INTO reader_users (id,email,password_hash,email_verified) VALUES (?,?,?,?)", user, email, encoder.encode("delete-pass"), true);
+		var login = request(port, "POST", "/api/auth/login", "{\"email\":\"" + email + "\",\"password\":\"delete-pass\"}", null, "application/json", null);
+		assertEquals(200, login.statusCode(), login.body());
+		var session = JSON.readTree(login.body());
+		String token = session.path("accessToken").asText();
+		String refresh = session.path("refreshToken").asText();
+		assertEquals(200, request(port, "PATCH", "/api/me", "{\"displayName\":\"Grace Unconfirmed Name\"}", bearer(token), "application/json", null).statusCode());
+		assertProblem(request(port, "DELETE", "/api/me", null, bearer(token), null, null, UUID.randomUUID().toString()), 412);
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM reader_users WHERE id=?", Integer.class, user));
+		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(token), null, null).statusCode());
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM reader_users WHERE id=?", Integer.class, user));
+		return new String[] {email, user.toString(), token, refresh, "Grace Unconfirmed Name"};
+	}
+
+	static void assertStaleDuringGrace(int port, JdbcTemplate jdbc) throws Exception {
+		var encoder = Pbkdf2PasswordEncoder.defaultsForSpringSecurity_v5_8();
+		UUID user = UUID.randomUUID();
+		jdbc.update("INSERT INTO reader_users (id,email,password_hash,email_verified) VALUES (?,?,?,?)", user, "grace-stale@example.test", encoder.encode("delete-pass"), true);
+		String token = login(port, "grace-stale@example.test", "delete-pass");
+		UUID sessionId = jdbc.queryForObject("SELECT id FROM auth_sessions WHERE user_id=? AND revoked_at IS NULL", UUID.class, user);
+		jdbc.update("UPDATE auth_sessions SET authenticated_at=? WHERE id=?", Timestamp.from(Instant.now().minusSeconds(1200)), sessionId);
+		assertProblem(request(port, "DELETE", "/api/me", null, bearer(token), null, null), 401);
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM reader_users WHERE id=?", Integer.class, user));
 	}
 
 	static void verifyPostgresRaces(int port, JdbcTemplate jdbc, TrashPurge purge) throws Exception {
@@ -496,7 +621,7 @@ final class NoteLifecycleAssertions {
 		assertEquals(204, trashed.statusCode(), trashed.body());
 		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=?", Integer.class, older));
 		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND deleted_at IS NOT NULL", Integer.class, fresh));
-		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(token), null, null).statusCode());
+		assertEquals(204, request(port, "DELETE", "/api/me", null, bearer(token), null, null, user.toString()).statusCode());
 	}
 
 	private static UUID note(int port, String token, String content) throws Exception {

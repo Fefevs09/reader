@@ -40,7 +40,7 @@ class PostgresNotesIT {
 							"reader.notes.versions.max-history", "2")));
 					AccountLockBoundaryOverride.install(ctx);
 				}).run()) {
-				NoteLifecycleAssertions.verify(((WebServerApplicationContext) product).getWebServer().getPort(), product.getBean(JdbcTemplate.class), product.getBean(TrashPurge.class));
+				NoteLifecycleAssertions.verify(((WebServerApplicationContext) product).getWebServer().getPort(), product.getBean(JdbcTemplate.class), product.getBean(TrashPurge.class), product.getBean(FlippingAccountLockBoundary.class));
 				NoteLifecycleAssertions.verifyPostgresRaces(((WebServerApplicationContext) product).getWebServer().getPort(), product.getBean(JdbcTemplate.class), product.getBean(TrashPurge.class));
 				ProductFlowAssertions.verify(((WebServerApplicationContext) product).getWebServer().getPort(), product.getBean(JdbcTemplate.class));
 				FolderFlowAssertions.verify(((WebServerApplicationContext) product).getWebServer().getPort(),
@@ -53,6 +53,31 @@ class PostgresNotesIT {
 				var unavailable = HttpClient.newHttpClient().send(protectedRequest, HttpResponse.BodyHandlers.ofString());
 				assertEquals(503, unavailable.statusCode());
 				assertTrue(unavailable.headers().firstValue("Content-Type").orElse("").startsWith("application/problem+json"));
+			}
+			int beforeGrace = countUnconfirmed(output.toString());
+			try (var future = new SpringApplicationBuilder(ReaderApplication.class).profiles("postgres").initializers(ctx -> {
+					ctx.getEnvironment().getPropertySources().addFirst(new MapPropertySource("grace-future", Map.of(
+							"server.port", "0", "spring.datasource.url", databaseUrl, "spring.datasource.username", db.getUsername(),
+							"spring.datasource.password", db.getPassword(), "reader.auth.username", "operator", "reader.auth.password", "operator-pass",
+							"reader.account.delete-confirmation-grace-until", java.time.Instant.now().plus(2, java.time.temporal.ChronoUnit.DAYS).toString())));
+					AccountLockBoundaryOverride.install(ctx);
+				}).run()) {
+				int port = ((WebServerApplicationContext) future).getWebServer().getPort();
+				var jdbc = future.getBean(JdbcTemplate.class);
+				NoteLifecycleAssertions.assertStaleDuringGrace(port, jdbc);
+				assertEquals(beforeGrace, countUnconfirmed(output.toString()));
+				String[] identity = NoteLifecycleAssertions.assertOpenGrace(port, jdbc);
+				String log = output.toString();
+				assertEquals(beforeGrace + 1, countUnconfirmed(log));
+				String eventLine = log.lines().filter(line -> line.contains("account.delete.unconfirmed")).findFirst().orElseThrow();
+				for (String secret : identity) assertFalse(eventLine.contains(secret));
+			}
+			try (var past = new SpringApplicationBuilder(ReaderApplication.class).profiles("postgres").initializers(ctx ->
+					ctx.getEnvironment().getPropertySources().addFirst(new MapPropertySource("grace-past", Map.of(
+							"server.port", "0", "spring.datasource.url", databaseUrl, "spring.datasource.username", db.getUsername(),
+							"spring.datasource.password", db.getPassword(), "reader.auth.username", "operator", "reader.auth.password", "operator-pass",
+							"reader.account.delete-confirmation-grace-until", java.time.Instant.now().minus(1, java.time.temporal.ChronoUnit.DAYS).toString())))).run()) {
+				NoteLifecycleAssertions.assertClosedGrace(((WebServerApplicationContext) past).getWebServer().getPort(), past.getBean(JdbcTemplate.class));
 			}
 			try (var app = new SpringApplicationBuilder(ReaderApplication.class).profiles("postgres", "legacy").initializers(ctx ->
 					ctx.getEnvironment().getPropertySources().addFirst(new MapPropertySource("postgres-it", Map.of(
@@ -109,6 +134,12 @@ class PostgresNotesIT {
 				assertTrue(diagnosticCount > 0, "The captured ECS log must include the database failure class");
 			}
 		}
+	}
+
+	private static int countUnconfirmed(String log) {
+		int found = 0;
+		for (int from = 0; (from = log.indexOf("account.delete.unconfirmed", from)) >= 0; from++) found++;
+		return found;
 	}
 
 	private HttpResponse<String> request(HttpClient client, int port, String method, String path, String body, boolean auth) throws Exception {

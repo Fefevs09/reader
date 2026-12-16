@@ -34,12 +34,14 @@ final class NoteEditController {
 	private static final String SELECT_NOTE = "SELECT id, content, created_at, updated_at, version FROM notes WHERE owner_user_id = ? AND id = ? AND deleted_at IS NULL";
 	private final JdbcTemplate jdbc;
 	private final TransactionTemplate transactions;
+	private final AccountLockBoundary afterLock;
 	private final int maxHistory;
 
-	NoteEditController(JdbcTemplate jdbc, TransactionTemplate transactions,
+	NoteEditController(JdbcTemplate jdbc, TransactionTemplate transactions, AccountLockBoundary afterLock,
 			@Value("${reader.notes.versions.max-history:50}") int maxHistory) {
 		this.jdbc = jdbc;
 		this.transactions = transactions;
+		this.afterLock = afterLock;
 		this.maxHistory = NotesController.versionHistoryLimit(maxHistory);
 	}
 
@@ -58,7 +60,7 @@ final class NoteEditController {
 		String content = parseContent(request);
 		UUID owner = userId(auth);
 		NotesController.NoteResponse updated = transactions.execute(status -> {
-			NotesController.lockAccount(jdbc, owner);
+			NotesController.lockAccount(jdbc, owner, afterLock);
 			NotesController.NoteResponse current = find(owner, noteId);
 			if (current.content().equals(content)) return current;
 			int next = current.version() + 1;

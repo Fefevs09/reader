@@ -124,9 +124,9 @@ final class ProductFlowAssertions {
 		var renewed = request(port, "POST", "/api/auth/refresh", "{\"refreshToken\":\"" + oldAuth.path("refreshToken").asText() + "\"}", null);
 		assertEquals(200, renewed.statusCode());
 		String renewedAccess = JSON.readTree(renewed.body()).path("accessToken").asText();
-		assertEquals(401, request(port, "DELETE", "/api/me", null, "Bearer " + renewedAccess).statusCode());
+		assertEquals(401, request(port, "DELETE", "/api/me", null, "Bearer " + renewedAccess, alice.toString()).statusCode());
 		JsonNode recent = login(port, "alice-product@example.test", "alice-pass");
-		assertEquals(204, request(port, "DELETE", "/api/me", null, "Bearer " + recent.path("accessToken").asText()).statusCode());
+		assertEquals(204, request(port, "DELETE", "/api/me", null, "Bearer " + recent.path("accessToken").asText(), alice.toString()).statusCode());
 		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM reader_users WHERE id=?", Integer.class, alice));
 		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE owner_user_id=?", Integer.class, alice));
 		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND owner=?", Integer.class, legacy, "legacy-owner"));
@@ -151,8 +151,13 @@ final class ProductFlowAssertions {
 		catch (Exception ex) { throw new IllegalStateException(ex); }
 	}
 	private static HttpResponse<String> request(int port, String method, String path, String body, String authorization) throws Exception {
+		return request(port, method, path, body, authorization, null);
+	}
+
+	private static HttpResponse<String> request(int port, String method, String path, String body, String authorization, String confirm) throws Exception {
 		var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path));
 		if (authorization != null) builder.header("Authorization", authorization);
+		if (confirm != null) builder.header("X-Confirm-Delete", confirm);
 		if (body != null) builder.header("Content-Type", "application/json");
 		return HTTP.send(builder.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
 	}

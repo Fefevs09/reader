@@ -38,19 +38,18 @@ final class NoteTrashController {
 	private static final int DEFAULT_PAGE_SIZE = 30;
 	private final JdbcTemplate jdbc;
 	private final TransactionTemplate transactions;
+	private final AccountLockBoundary afterLock;
 	private final int retentionDays;
 	private final int emptyTokenSeconds;
-	private final AccountLockBoundary afterLock;
 
-	NoteTrashController(JdbcTemplate jdbc, TransactionTemplate transactions,
+	NoteTrashController(JdbcTemplate jdbc, TransactionTemplate transactions, AccountLockBoundary afterLock,
 			@Value("${reader.trash.retention-days:30}") int retentionDays,
-			@Value("${reader.trash.empty-token-seconds:300}") int emptyTokenSeconds,
-			AccountLockBoundary afterLock) {
+			@Value("${reader.trash.empty-token-seconds:300}") int emptyTokenSeconds) {
 		this.jdbc = jdbc;
 		this.transactions = transactions;
+		this.afterLock = afterLock;
 		this.retentionDays = TrashStore.retentionDays(retentionDays);
 		this.emptyTokenSeconds = TrashStore.emptyTokenSeconds(emptyTokenSeconds);
-		this.afterLock = afterLock;
 	}
 
 	record TrashItem(@Schema(requiredMode = Schema.RequiredMode.REQUIRED) String type,
@@ -78,7 +77,7 @@ final class NoteTrashController {
 		UUID noteId = parseId(id);
 		UUID owner = userId(auth);
 		transactions.executeWithoutResult(status -> {
-			NotesController.lockAccount(jdbc, owner);
+			NotesController.lockAccount(jdbc, owner, afterLock);
 			if (jdbc.update("UPDATE reader_users SET trash_seq = trash_seq + 1 WHERE id=?", owner) == 0) throw notFound();
 			Long seq = jdbc.queryForObject("SELECT trash_seq FROM reader_users WHERE id=?", Long.class, owner);
 			if (seq == null) throw notFound();
@@ -123,7 +122,7 @@ final class NoteTrashController {
 		UUID noteId = parseId(id);
 		UUID owner = userId(auth);
 		NotesController.NoteResponse restored = transactions.execute(status -> {
-			NotesController.lockAccount(jdbc, owner);
+			NotesController.lockAccount(jdbc, owner, afterLock);
 			int updated = jdbc.update("UPDATE notes SET deleted_at=NULL, trash_seq=NULL WHERE owner_user_id=? AND id=? AND deleted_at IS NOT NULL", owner, noteId);
 			if (updated == 0) throw notFound();
 			List<NotesController.NoteResponse> rows = jdbc.query("SELECT id, content, created_at, updated_at, version FROM notes WHERE owner_user_id=? AND id=?",
@@ -148,7 +147,7 @@ final class NoteTrashController {
 		UUID noteId = parseId(id);
 		UUID owner = userId(auth);
 		Boolean removed = transactions.execute(status -> {
-			NotesController.lockAccount(jdbc, owner);
+			NotesController.lockAccount(jdbc, owner, afterLock);
 			DeleteConfirmation.require(jdbc, owner, noteId, confirmation);
 			return TrashStore.deleteNote(jdbc, owner, noteId);
 		});
@@ -164,7 +163,7 @@ final class NoteTrashController {
 	ResponseEntity<EmptyToken> issue(Authentication auth) {
 		UUID owner = userId(auth);
 		EmptyToken issued = transactions.execute(status -> {
-			NotesController.lockAccount(jdbc, owner);
+			NotesController.lockAccount(jdbc, owner, afterLock);
 			TrashStore.Issued token = TrashStore.issue(jdbc, owner, emptyTokenSeconds);
 			return new EmptyToken(token.token(), emptyTokenSeconds, token.count());
 		});
@@ -183,8 +182,7 @@ final class NoteTrashController {
 	ResponseEntity<Void> empty(Authentication auth, @RequestHeader(value = "X-Confirm-Delete", required = false) String confirmation) {
 		UUID owner = userId(auth);
 		transactions.executeWithoutResult(status -> {
-			NotesController.lockAccount(jdbc, owner);
-			afterLock.afterLock(jdbc, owner);
+			NotesController.lockAccount(jdbc, owner, afterLock);
 			if (confirmation == null) {
 				if (noStress(owner)) throw new ResponseStatusException(HttpStatus.PRECONDITION_REQUIRED);
 				TrashStore.empty(jdbc, owner, null);

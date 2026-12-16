@@ -39,12 +39,14 @@ import tools.jackson.databind.JsonNode;
 final class NotesController {
 	private final JdbcTemplate jdbc;
 	private final TransactionTemplate transactions;
+	private final AccountLockBoundary afterLock;
 
-	NotesController(JdbcTemplate jdbc, TransactionTemplate transactions,
+	NotesController(JdbcTemplate jdbc, TransactionTemplate transactions, AccountLockBoundary afterLock,
 			@Value("${reader.notes.versions.max-history:50}") int maxHistory) {
 		versionHistoryLimit(maxHistory);
 		this.jdbc = jdbc;
 		this.transactions = transactions;
+		this.afterLock = afterLock;
 	}
 
 	record NoteResponse(UUID id, String content, Instant createdAt, Instant updatedAt, int version) {}
@@ -64,10 +66,11 @@ final class NotesController {
 		return new NoteResponse(rs.getObject("id", UUID.class), rs.getString("content"), created.toInstant(), updated.toInstant(), rs.getInt("version"));
 	}
 
-	static void lockAccount(JdbcTemplate jdbc, UUID owner) {
+	static void lockAccount(JdbcTemplate jdbc, UUID owner, AccountLockBoundary afterLock) {
 		if (jdbc.query("SELECT id FROM reader_users WHERE id=? FOR UPDATE", (rs, row) -> rs.getObject(1, UUID.class), owner).isEmpty()) {
 			throw new ResponseStatusException(HttpStatus.NOT_FOUND);
 		}
+		afterLock.afterLock(jdbc, owner);
 	}
 
 	static Instant now() {
@@ -95,7 +98,7 @@ final class NotesController {
 		Timestamp stamp = Timestamp.from(createdAt);
 		if (principal instanceof Authentication auth && auth.getPrincipal() instanceof ProductPrincipal user) {
 			NoteResponse created = transactions.execute(status -> {
-				lockAccount(jdbc, user.userId());
+				lockAccount(jdbc, user.userId(), afterLock);
 				jdbc.update("INSERT INTO notes (id, owner_user_id, content, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, 1)",
 						id, user.userId(), content, stamp, stamp);
 				return new NoteResponse(id, content, createdAt, createdAt, 1);

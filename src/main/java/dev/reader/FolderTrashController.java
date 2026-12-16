@@ -31,10 +31,12 @@ import org.springframework.web.server.ResponseStatusException;
 final class FolderTrashController {
 	private final JdbcTemplate jdbc;
 	private final TransactionTemplate transactions;
+	private final AccountLockBoundary afterLock;
 
-	FolderTrashController(JdbcTemplate jdbc, TransactionTemplate transactions) {
+	FolderTrashController(JdbcTemplate jdbc, TransactionTemplate transactions, AccountLockBoundary afterLock) {
 		this.jdbc = jdbc;
 		this.transactions = transactions;
+		this.afterLock = afterLock;
 	}
 
 	@Operation(summary = "Restaurar pasta", responses = {
@@ -49,7 +51,7 @@ final class FolderTrashController {
 		UUID folder = parseId(id);
 		UUID owner = userId(auth);
 		FoldersController.FolderResponse restored = transactions.execute(status -> {
-			NotesController.lockAccount(jdbc, owner);
+			NotesController.lockAccount(jdbc, owner, afterLock);
 			List<Trashed> rows = jdbc.query("SELECT id,name,parent_id,color,icon,trash_root_id FROM folders WHERE owner_user_id=? AND id=? AND deleted_at IS NOT NULL",
 					(rs, row) -> new Trashed(rs.getObject("id", UUID.class), rs.getString("name"), rs.getObject("parent_id", UUID.class), rs.getString("color"), rs.getString("icon"), rs.getObject("trash_root_id", UUID.class)),
 					owner, folder);
@@ -81,7 +83,7 @@ final class FolderTrashController {
 		UUID folder = parseId(id);
 		UUID owner = userId(auth);
 		Boolean removed = transactions.execute(status -> {
-			NotesController.lockAccount(jdbc, owner);
+			NotesController.lockAccount(jdbc, owner, afterLock);
 			DeleteConfirmation.require(jdbc, owner, folder, confirmation);
 			return TrashStore.deleteFolder(jdbc, owner, folder);
 		});

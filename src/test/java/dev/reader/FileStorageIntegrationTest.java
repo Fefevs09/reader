@@ -83,8 +83,10 @@ class FileStorageIntegrationTest {
 			props.put("reader.files.public-endpoint", "http://127.0.0.1:" + s3.getMappedPort(9000));
 			props.put("reader.auth.username", "docs-reader");
 			props.put("reader.auth.password", "test-docs-password");
-			try (var app = new SpringApplicationBuilder(ReaderApplication.class).profiles("docs").initializers(ctx ->
-					ctx.getEnvironment().getPropertySources().addFirst(new MapPropertySource("storage-it", props))).run()) {
+			try (var app = new SpringApplicationBuilder(ReaderApplication.class).profiles("docs").initializers(ctx -> {
+					ctx.getEnvironment().getPropertySources().addFirst(new MapPropertySource("storage-it", props));
+					AccountLockBoundaryOverride.install(ctx);
+				}).run()) {
 				var db = app.getBean(JdbcTemplate.class);
 				var client = app.getBean(S3Client.class);
 				client.createBucket(b -> b.bucket(BUCKET));
@@ -190,7 +192,17 @@ class FileStorageIntegrationTest {
 				assertEquals(404, http.send(HttpRequest.newBuilder(URI.create(pdfDownload)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode());
 				assertEquals(204, send(deleteFile(path, token)).statusCode());
 				verifyRetentionPurge(app.getBean(TrashPurge.class), owner, storage, client, db, data);
-				assertEquals(204, send(HttpRequest.newBuilder(URI.create(base.replace("/files", "/me"))).header("Authorization", "Bearer " + token).DELETE()).statusCode());
+				var locks = app.getBean(FlippingAccountLockBoundary.class);
+				UUID seamFile = verifyRoundTrip(FileStorage.Category.IMAGE, "image/png", data, null, null, true);
+				locks.arm(owner);
+				try {
+					var seamDelete = send(HttpRequest.newBuilder(URI.create(base + "/" + seamFile)).header("Authorization", "Bearer " + token).DELETE());
+					assertEquals(204, seamDelete.statusCode(), seamDelete.body());
+				} finally {
+					locks.clear();
+				}
+				assertEquals(404, send(req("/" + seamFile, token).GET()).statusCode());
+				assertEquals(204, send(HttpRequest.newBuilder(URI.create(base.replace("/files", "/me"))).header("Authorization", "Bearer " + token).header("X-Confirm-Delete", owner.toString()).DELETE()).statusCode());
 				assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM notes WHERE owner_user_id=?", Integer.class, owner));
 				assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM reader_files WHERE owner_id=?", Integer.class, owner));
 				assertTrue(db.queryForObject("SELECT COUNT(*) FROM file_deletions", Integer.class) > 0);

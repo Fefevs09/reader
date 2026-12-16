@@ -108,7 +108,7 @@ final class FolderFlowAssertions {
 		assertConcurrentCreateAndDelete(port, alice);
 		assertFolderTrash(port, jdbc, alice);
 
-		assertEquals(204, send(port, alice, "DELETE", "/api/me", null).statusCode());
+		assertEquals(204, send(port, alice, "DELETE", "/api/me", null, aliceId.toString()).statusCode());
 		problem(401, send(port, alice, "GET", FOLDERS, null));
 		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM folders WHERE owner_user_id=?", Integer.class, aliceId));
 		assertEquals(List.of(foreign), ids(send(port, bob, "GET", FOLDERS, null)));
