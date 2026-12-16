@@ -47,6 +47,7 @@ final class SchemaMigrationAssertions {
 		assertEquals("synthetic-subject", jdbc.queryForObject("SELECT pending_subject FROM auth_challenges WHERE id=?", String.class, pendingId));
 		jdbc.update("DELETE FROM auth_challenges WHERE id=?", pendingId);
 		assertEquals("legacy content", jdbc.queryForObject("SELECT content FROM notes WHERE id=? AND owner=? AND owner_user_id IS NULL", String.class, oldId, "legacy-user"));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE id=? AND version=1 AND created_at IS NOT NULL AND updated_at IS NOT NULL", Integer.class, oldId));
 		UUID user = UUID.randomUUID();
 		jdbc.update("INSERT INTO reader_users (id, email, email_verified) VALUES (?, ?, ?)", user, "alice@example.test", true);
 		assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("INSERT INTO reader_users (id, email) VALUES (?, ?)", UUID.randomUUID(), "alice@example.test"));

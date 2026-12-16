@@ -38,6 +38,7 @@ class DocsIntegrationTest {
 			assertEquals(20, api.path("paths").size());
 			assertFalse(api.path("paths").has("/api/files"));
 			var paths = api.path("paths");
+			assertTrue(paths.path("/api/notes/{id}").has("put"));
 			assertTrue(paths.path("/api/folders").path("get").path("responses").path("200")
 					.path("content").path("application/json").path("schema").path("$ref").asText().endsWith("/FolderPageResponse"));
 			assertTrue(paths.path("/api/folders").path("get").path("parameters").isArray());
@@ -90,7 +91,11 @@ class DocsIntegrationTest {
 			assertTrue(api.path("paths").path("/api/auth/google/email-confirmation").path("post").path("responses").has("200"));
 			assertTrue(api.path("paths").path("/api/auth/google/challenge").path("post").path("responses").has("503"));
 			assertTrue(api.path("paths").path("/api/notes").path("post").path("requestBody").toString().contains("NoteRequest"));
+			assertTrue(api.path("paths").path("/api/notes/{id}").path("put").path("requestBody").toString().contains("NoteRequest"));
 			assertEquals("string", api.path("components").path("schemas").path("NoteRequest").path("properties").path("content").path("type").asText());
+			for (String field : new String[] {"id", "content", "createdAt", "updatedAt", "version"}) {
+				assertTrue(api.path("components").path("schemas").path("NoteResponse").path("properties").has(field), field);
+			}
 			String config = get(client, port, "/v3/api-docs/swagger-config", true).body();
 			assertFalse(config.contains("validator.swagger.io"));
 			assertFalse(config.contains("\"persistAuthorization\":true"));

@@ -36,7 +36,9 @@ class PostgresNotesIT {
 			try (var product = new SpringApplicationBuilder(ReaderApplication.class).profiles("postgres").initializers(ctx ->
 					ctx.getEnvironment().getPropertySources().addFirst(new MapPropertySource("product-postgres", Map.of(
 							"server.port", "0", "spring.datasource.url", databaseUrl, "spring.datasource.username", db.getUsername(),
-							"spring.datasource.password", db.getPassword(), "reader.auth.username", "operator", "reader.auth.password", "operator-pass")))).run()) {
+							"spring.datasource.password", db.getPassword(), "reader.auth.username", "operator", "reader.auth.password", "operator-pass",
+							"reader.notes.versions.max-history", "2")))).run()) {
+				NoteLifecycleAssertions.verify(((WebServerApplicationContext) product).getWebServer().getPort(), product.getBean(JdbcTemplate.class));
 				ProductFlowAssertions.verify(((WebServerApplicationContext) product).getWebServer().getPort(), product.getBean(JdbcTemplate.class));
 				FolderFlowAssertions.verify(((WebServerApplicationContext) product).getWebServer().getPort(),
 						product.getBean(JdbcTemplate.class), product.getBean(ProductSessions.class));
@@ -61,6 +63,7 @@ class PostgresNotesIT {
 				assertEquals(201, created.statusCode());
 				assertEquals(created.body(), request(client, port, "GET", created.headers().firstValue("Location").orElseThrow(), null, true).body());
 				assertEquals(1, app.getBean(JdbcTemplate.class).queryForObject("select count(*) from notes where owner='alice'", Integer.class));
+				NoteLifecycleAssertions.verifyLegacy(port, app.getBean(JdbcTemplate.class), "alice", "test-password");
 				try (var other = new SpringApplicationBuilder(ReaderApplication.class).profiles("postgres", "legacy").initializers(ctx ->
 						ctx.getEnvironment().getPropertySources().addFirst(new MapPropertySource("other-account", Map.of(
 								"server.port", "0", "spring.datasource.url", db.getJdbcUrl(), "spring.datasource.username", db.getUsername(),
