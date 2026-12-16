@@ -91,18 +91,21 @@ final class NotesController {
 			throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
 		}
 		UUID id = UUID.randomUUID();
-		Timestamp stamp = Timestamp.from(now());
+		Instant createdAt = now();
+		Timestamp stamp = Timestamp.from(createdAt);
 		if (principal instanceof Authentication auth && auth.getPrincipal() instanceof ProductPrincipal user) {
-			transactions.executeWithoutResult(status -> {
+			NoteResponse created = transactions.execute(status -> {
 				lockAccount(jdbc, user.userId());
 				jdbc.update("INSERT INTO notes (id, owner_user_id, content, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, 1)",
 						id, user.userId(), content, stamp, stamp);
+				return new NoteResponse(id, content, createdAt, createdAt, 1);
 			});
-			return ResponseEntity.created(URI.create("/api/notes/" + id)).body(requireProduct(user.userId(), id));
+			if (created == null) throw new IllegalStateException("Note create returned no result");
+			return ResponseEntity.created(URI.create("/api/notes/" + id)).body(created);
 		}
 		jdbc.update("INSERT INTO notes (id, owner, content, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, 1)",
 				id, principal.getName(), content, stamp, stamp);
-		return ResponseEntity.created(URI.create("/api/notes/" + id)).body(requireLegacy(principal.getName(), id));
+		return ResponseEntity.created(URI.create("/api/notes/" + id)).body(new NoteResponse(id, content, createdAt, createdAt, 1));
 	}
 
 	@Operation(summary = "Consultar nota", responses = {
