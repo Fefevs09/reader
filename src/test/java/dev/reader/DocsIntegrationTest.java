@@ -35,7 +35,7 @@ class DocsIntegrationTest {
 			assertTrue(json.contains("basicAuth"));
 			assertFalse(json.contains("/actuator"));
 			assertFalse(json.contains("test-password"));
-			assertEquals(26, api.path("paths").size());
+			assertEquals(28, api.path("paths").size());
 			assertFalse(api.path("paths").has("/api/files"));
 			var paths = api.path("paths");
 			assertTrue(paths.path("/api/notes/{id}").has("put"));
@@ -47,6 +47,11 @@ class DocsIntegrationTest {
 			assertTrue(paths.path("/api/trash/notes/{id}/restore").path("post").path("responses").has("200"));
 			assertTrue(paths.path("/api/trash/notes/{id}").path("delete").path("parameters").valueStream()
 					.anyMatch(parameter -> "X-Confirm-Delete".equals(parameter.path("name").asText())));
+			assertTrue(paths.path("/api/trash/folders/{id}/restore").path("post").path("responses").has("200"));
+			assertTrue(paths.path("/api/trash/folders/{id}/restore").path("post").path("responses").has("409"));
+			assertTrue(paths.path("/api/trash/folders/{id}").path("delete").path("parameters").valueStream()
+					.anyMatch(parameter -> "X-Confirm-Delete".equals(parameter.path("name").asText())));
+			assertFalse(paths.path("/api/folders/{id}").path("delete").path("responses").has("409"));
 			assertTrue(paths.path("/api/folders").path("get").path("responses").path("200")
 					.path("content").path("application/json").path("schema").path("$ref").asText().endsWith("/FolderPageResponse"));
 			assertTrue(paths.path("/api/folders").path("get").path("parameters").isArray());

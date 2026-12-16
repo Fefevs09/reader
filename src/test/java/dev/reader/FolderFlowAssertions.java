@@ -81,8 +81,6 @@ final class FolderFlowAssertions {
 
 		problem(409, send(port, alice, "PUT", FOLDERS + "/" + root + "/parent", parentBody(root)));
 		problem(409, send(port, alice, "PUT", FOLDERS + "/" + root + "/parent", parentBody(leaf)));
-		String conflict = problem(409, send(port, alice, "DELETE", FOLDERS + "/" + root, null)).path("detail").asText();
-		assertTrue(!conflict.isBlank() && !conflict.contains("sign-in"));
 		assertFolder(send(port, alice, "PATCH", FOLDERS + "/" + child, "{\"name\":\"Renamed\"}"), 200, child, "Renamed", root);
 		assertFolder(send(port, alice, "PUT", FOLDERS + "/" + child + "/parent", parentBody(null)), 200, child, "Renamed", null);
 		assertPositions(jdbc, child);
@@ -108,11 +106,110 @@ final class FolderFlowAssertions {
 		assertEquals(400, send(port, alice, "PUT", FOLDERS + "/" + thirdRoot + "/position", "{\"position\":10}").statusCode());
 		assertConcurrentMoves(port, alice, child, otherRoot);
 		assertConcurrentCreateAndDelete(port, alice);
+		assertFolderTrash(port, jdbc, alice);
 
 		assertEquals(204, send(port, alice, "DELETE", "/api/me", null).statusCode());
 		problem(401, send(port, alice, "GET", FOLDERS, null));
 		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM folders WHERE owner_user_id=?", Integer.class, aliceId));
 		assertEquals(List.of(foreign), ids(send(port, bob, "GET", FOLDERS, null)));
+	}
+
+	private static void assertFolderTrash(int port, JdbcTemplate jdbc, String token) throws Exception {
+		String live = create(port, token, "Live parent", null);
+		String keep = create(port, token, "Keep", live);
+		String root = create(port, token, "Trash root", live);
+		String child = create(port, token, "Trash child", root);
+		String separate = create(port, token, "Separate", child);
+		String leaf = create(port, token, "Trash leaf", child);
+		UUID owner = jdbc.queryForObject("SELECT owner_user_id FROM folders WHERE id=?", UUID.class, UUID.fromString(root));
+		long before = jdbc.queryForObject("SELECT trash_seq FROM reader_users WHERE id=?", Long.class, owner);
+		assertEquals(204, send(port, token, "DELETE", FOLDERS + "/" + separate, null).statusCode());
+		assertEquals(204, send(port, token, "DELETE", FOLDERS + "/" + root, null).statusCode());
+		long shared = jdbc.queryForObject("SELECT trash_seq FROM reader_users WHERE id=?", Long.class, owner);
+		assertEquals(before + 2, shared);
+		assertEquals(shared, jdbc.queryForObject("SELECT trash_seq FROM folders WHERE id=?", Long.class, UUID.fromString(root)));
+		assertEquals(shared, jdbc.queryForObject("SELECT trash_seq FROM folders WHERE id=?", Long.class, UUID.fromString(child)));
+		assertEquals(shared, jdbc.queryForObject("SELECT trash_seq FROM folders WHERE id=?", Long.class, UUID.fromString(leaf)));
+		assertEquals(before + 1, jdbc.queryForObject("SELECT trash_seq FROM folders WHERE id=?", Long.class, UUID.fromString(separate)));
+		assertEquals(UUID.fromString(root), jdbc.queryForObject("SELECT trash_root_id FROM folders WHERE id=?", UUID.class, UUID.fromString(leaf)));
+		assertEquals(UUID.fromString(separate), jdbc.queryForObject("SELECT trash_root_id FROM folders WHERE id=?", UUID.class, UUID.fromString(separate)));
+		for (String id : List.of(root, child, leaf, separate)) {
+			problem(404, send(port, token, "GET", FOLDERS + "/" + id, null));
+			problem(404, send(port, token, "GET", FOLDERS + "?parentId=" + id, null));
+		}
+		assertEquals(List.of(keep), ids(send(port, token, "GET", FOLDERS + "?parentId=" + live, null)));
+		assertTrue(!ids(send(port, token, "GET", FOLDERS + "?size=100", null)).contains(root));
+		assertPositions(jdbc, keep);
+		problem(404, send(port, token, "DELETE", FOLDERS + "/" + root, null));
+		assertEquals(shared, jdbc.queryForObject("SELECT trash_seq FROM reader_users WHERE id=?", Long.class, owner));
+		JsonNode listed = trashItem(port, token, root);
+		assertEquals("FOLDER", listed.path("type").asText());
+		assertEquals("Trash root", listed.path("name").asText());
+		assertTrue(listed.path("content").isNull());
+		java.time.Instant deletedAt = java.time.Instant.parse(listed.path("deletedAt").asText());
+		assertEquals(deletedAt.plus(30, java.time.temporal.ChronoUnit.DAYS), java.time.Instant.parse(listed.path("purgeAt").asText()));
+		assertEquals(null, trashItem(port, token, child));
+
+		var restored = send(port, token, "POST", "/api/trash/folders/" + root + "/restore", null);
+		assertFolder(restored, 200, root, "Trash root", live);
+		assertEquals(jdbc.queryForObject("SELECT COUNT(*)-1 FROM folders WHERE owner_user_id=? AND parent_id=? AND deleted_at IS NULL", Integer.class, owner, UUID.fromString(live)),
+				JSON.readTree(restored.body()).path("position").asInt());
+		assertFolder(send(port, token, "GET", FOLDERS + "/" + leaf, null), 200, leaf, "Trash leaf", child);
+		problem(404, send(port, token, "GET", FOLDERS + "/" + separate, null));
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM folders WHERE id IN (?,?,?) AND (deleted_at IS NOT NULL OR trash_seq IS NOT NULL)", Integer.class,
+				UUID.fromString(root), UUID.fromString(child), UUID.fromString(leaf)));
+
+		String doomed = create(port, token, "Doomed parent", null);
+		String moved = create(port, token, "Moved root", doomed);
+		assertEquals(204, send(port, token, "DELETE", FOLDERS + "/" + moved, null).statusCode());
+		assertEquals(204, send(port, token, "DELETE", FOLDERS + "/" + doomed, null).statusCode());
+		var toRoot = send(port, token, "POST", "/api/trash/folders/" + moved + "/restore", null);
+		assertFolder(toRoot, 200, moved, "Moved root", null);
+		assertEquals(jdbc.queryForObject("SELECT COUNT(*)-1 FROM folders WHERE owner_user_id=? AND parent_id IS NULL AND deleted_at IS NULL", Integer.class, owner),
+				JSON.readTree(toRoot.body()).path("position").asInt());
+		problem(404, send(port, token, "GET", FOLDERS + "/" + doomed, null));
+
+		String outer = create(port, token, "Outer", null);
+		String inner = create(port, token, "Inner", outer);
+		assertEquals(204, send(port, token, "DELETE", FOLDERS + "/" + outer, null).statusCode());
+		JsonNode nested = problem(409, send(port, token, "POST", "/api/trash/folders/" + inner + "/restore", null));
+		assertEquals("The folder is inside another folder in the trash.", nested.path("detail").asText());
+		assertTrue(!nested.path("detail").asText().contains("sign-in"));
+		problem(404, send(port, token, "GET", FOLDERS + "/" + inner, null));
+		assertEquals(UUID.fromString(outer), jdbc.queryForObject("SELECT trash_root_id FROM folders WHERE id=?", UUID.class, UUID.fromString(inner)));
+
+		String purgeRoot = create(port, token, "Purge root", null);
+		String mid = create(port, token, "Purge mid", purgeRoot);
+		String survivor = create(port, token, "Survivor", mid);
+		String gone = create(port, token, "Gone", mid);
+		assertEquals(204, send(port, token, "DELETE", FOLDERS + "/" + survivor, null).statusCode());
+		assertEquals(204, send(port, token, "DELETE", FOLDERS + "/" + purgeRoot, null).statusCode());
+		problem(428, send(port, token, "DELETE", "/api/trash/folders/" + purgeRoot, null));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM folders WHERE id=? AND deleted_at IS NOT NULL", Integer.class, UUID.fromString(purgeRoot)));
+		problem(412, send(port, token, "DELETE", "/api/trash/folders/" + purgeRoot, null, UUID.randomUUID().toString()));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM folders WHERE id=?", Integer.class, UUID.fromString(gone)));
+		assertEquals(204, send(port, token, "DELETE", "/api/trash/folders/" + purgeRoot, null, purgeRoot.toUpperCase(Locale.ROOT)).statusCode());
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM folders WHERE id IN (?,?,?)", Integer.class, UUID.fromString(purgeRoot), UUID.fromString(mid), UUID.fromString(gone)));
+		assertEquals(null, jdbc.queryForObject("SELECT parent_id FROM folders WHERE id=?", UUID.class, UUID.fromString(survivor)));
+		assertEquals(UUID.fromString(survivor), jdbc.queryForObject("SELECT trash_root_id FROM folders WHERE id=?", UUID.class, UUID.fromString(survivor)));
+		problem(404, send(port, token, "GET", FOLDERS + "/" + survivor, null));
+		assertEquals("Survivor", trashItem(port, token, survivor).path("name").asText());
+		problem(404, send(port, token, "DELETE", "/api/trash/folders/" + purgeRoot, null, purgeRoot));
+
+		assertEquals(200, send(port, token, "PATCH", "/api/me", "{\"noStressMode\":false}").statusCode());
+		String open = create(port, token, "Open root", null);
+		String openChild = create(port, token, "Open child", open);
+		assertEquals(204, send(port, token, "DELETE", FOLDERS + "/" + open, null).statusCode());
+		assertEquals(204, send(port, token, "DELETE", "/api/trash/folders/" + open, null).statusCode());
+		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM folders WHERE id IN (?,?)", Integer.class, UUID.fromString(open), UUID.fromString(openChild)));
+		assertEquals(200, send(port, token, "PATCH", "/api/me", "{\"noStressMode\":true}").statusCode());
+	}
+
+	private static JsonNode trashItem(int port, String token, String id) throws Exception {
+		var response = send(port, token, "GET", "/api/trash?size=100", null);
+		assertEquals(200, response.statusCode(), response.body());
+		for (JsonNode item : JSON.readTree(response.body()).path("items")) if (id.equals(item.path("id").asText())) return item;
+		return null;
 	}
 
 	private static void assertConcurrentMoves(int port, String token, String left, String right) throws Exception {
@@ -132,9 +229,9 @@ final class FolderFlowAssertions {
 		var created = creation.get(15, TimeUnit.SECONDS);
 		var deleted = deletion.get(15, TimeUnit.SECONDS);
 		if (created.statusCode() == 201) {
-			problem(409, deleted);
+			assertEquals(204, deleted.statusCode(), deleted.body());
 			String child = created.headers().firstValue("Location").orElseThrow();
-			assertEquals(200, send(port, token, "GET", child, null).statusCode());
+			problem(404, send(port, token, "GET", child, null));
 		} else {
 			problem(404, created);
 			assertEquals(204, deleted.statusCode());
@@ -144,7 +241,7 @@ final class FolderFlowAssertions {
 
 	private static void assertPositions(JdbcTemplate jdbc, String folderId) {
 		UUID owner = jdbc.queryForObject("SELECT owner_user_id FROM folders WHERE id=?", UUID.class, UUID.fromString(folderId));
-		List<int[]> groups = jdbc.query("SELECT COUNT(*),MIN(sort_position),MAX(sort_position),COUNT(DISTINCT sort_position) FROM folders WHERE owner_user_id=? GROUP BY parent_id",
+		List<int[]> groups = jdbc.query("SELECT COUNT(*),MIN(sort_position),MAX(sort_position),COUNT(DISTINCT sort_position) FROM folders WHERE owner_user_id=? AND deleted_at IS NULL GROUP BY parent_id",
 			(rs, row) -> new int[] {rs.getInt(1), rs.getInt(2), rs.getInt(3), rs.getInt(4)}, owner);
 		for (int[] group : groups) {
 			assertEquals(0, group[1]);
@@ -213,13 +310,24 @@ final class FolderFlowAssertions {
 	}
 
 	private static HttpResponse<String> send(int port, String token, String method, String path, String body) throws Exception {
-		return HTTP.send(request(port, token, method, path, body), BODY);
+		return send(port, token, method, path, body, null);
+	}
+
+	private static HttpResponse<String> send(int port, String token, String method, String path, String body, String confirm) throws Exception {
+		return HTTP.send(request(port, token, method, path, body, confirm), BODY);
 	}
 
 	private static HttpRequest request(int port, String token, String method, String path, String body) {
+		return request(port, token, method, path, body, null);
+	}
+
+	private static HttpRequest request(int port, String token, String method, String path, String body, String confirm) {
 		var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(Duration.ofSeconds(12));
 		if (token != null) {
 			builder.header("Authorization", "Bearer " + token);
+		}
+		if (confirm != null) {
+			builder.header("X-Confirm-Delete", confirm);
 		}
 		if (body != null) {
 			builder.header("Content-Type", "application/json");

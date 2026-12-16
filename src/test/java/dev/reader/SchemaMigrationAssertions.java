@@ -42,6 +42,8 @@ final class SchemaMigrationAssertions {
 		assertEquals(0, jdbc.queryForObject("SELECT sort_position FROM folders WHERE id=?", Integer.class, child));
 		assertEquals(0, jdbc.queryForObject("SELECT sort_position FROM folders WHERE id=?", Integer.class, other));
 		assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM folders WHERE color IS NOT NULL OR icon IS NOT NULL", Integer.class));
+		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM folders WHERE id=? AND deleted_at IS NULL AND trash_root_id IS NULL AND trash_seq IS NULL", Integer.class, a));
+		assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("UPDATE folders SET deleted_at=CURRENT_TIMESTAMP WHERE id=?", a));
 		UUID pendingId = UUID.randomUUID();
 		jdbc.update("INSERT INTO auth_challenges(id,purpose,token_hash,expires_at,pending_email,pending_subject) VALUES(?,?,?,?,?,?)", pendingId, "GOOGLE_EMAIL_CONFIRMATION", "f".repeat(64), java.sql.Timestamp.from(java.time.Instant.now().plusSeconds(60)), "pending@example.test", "synthetic-subject");
 		assertEquals("synthetic-subject", jdbc.queryForObject("SELECT pending_subject FROM auth_challenges WHERE id=?", String.class, pendingId));

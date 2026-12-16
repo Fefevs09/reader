@@ -16,7 +16,7 @@
 
 `GoogleAuthIntegrationTest` usa RSA e servidor JWKS locais, além de entrega fake: verifica assinatura, claims, nonce, contas autoritativas e externas, conflitos e isolamento. `GoogleDisabledTest` cobre configuração ausente. Nenhuma conta Google real é usada nos testes.
 
-`FoldersIntegrationTest` exercita a API HTTP de pastas com H2. O mesmo fluxo roda em `PostgresNotesIT`, incluindo isolamento entre contas, validação, movimentação concorrente, bloqueio de exclusão com subpastas e remoção da hierarquia ao excluir a conta. Para rodar apenas o fluxo em H2, execute `./mvnw -Dtest=FoldersIntegrationTest test`.
+`FoldersIntegrationTest` exercita a API HTTP de pastas com H2. O mesmo fluxo roda em `PostgresNotesIT`, incluindo isolamento entre contas, validação, movimentação concorrente, lixeira da subárvore, restauração, exclusão definitiva e remoção da hierarquia ao excluir a conta. Para rodar apenas o fluxo em H2, execute `./mvnw -Dtest=FoldersIntegrationTest test`.
 
 ## Seleção por impacto
 

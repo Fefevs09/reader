@@ -83,7 +83,7 @@ final class NoteTrashController {
 			@io.swagger.v3.oas.annotations.Parameter(name = "page", schema = @Schema(type = "integer", minimum = "0")),
 			@io.swagger.v3.oas.annotations.Parameter(name = "size", schema = @Schema(type = "integer", minimum = "1", maximum = "100"))},
 			responses = {
-					@ApiResponse(responseCode = "200", description = "Notas na lixeira, mais recentes primeiro", content = @Content(schema = @Schema(implementation = TrashPage.class))),
+					@ApiResponse(responseCode = "200", description = "Notas e pastas na lixeira, mais recentes primeiro", content = @Content(schema = @Schema(implementation = TrashPage.class))),
 					@ApiResponse(responseCode = "400", description = "Paginação inválida", content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
 					@ApiResponse(responseCode = "401", description = "Autenticação necessária", headers = @Header(name = "WWW-Authenticate"), content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class))),
 					@ApiResponse(responseCode = "500", description = "Falha inesperada", content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ProblemDetail.class)))})
@@ -92,9 +92,12 @@ final class NoteTrashController {
 		Query query = query(request.getQueryString());
 		UUID owner = userId(auth);
 		long offset = (long) query.page() * query.size();
-		List<TrashItem> rows = jdbc.query("SELECT id, content, deleted_at FROM notes WHERE owner_user_id=? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC, id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
-				(rs, row) -> item(rs.getObject("id", UUID.class), rs.getString("content"), rs.getTimestamp("deleted_at").toInstant()),
-				owner, offset, query.size() + 1);
+		List<TrashItem> rows = jdbc.query("SELECT item_type, id, item_name, item_content, deleted_at FROM ("
+				+ "SELECT 'NOTE' AS item_type, id, CAST(NULL AS VARCHAR(200)) AS item_name, content AS item_content, deleted_at FROM notes WHERE owner_user_id=? AND deleted_at IS NOT NULL "
+				+ "UNION ALL SELECT 'FOLDER', id, name, CAST(NULL AS VARCHAR(10000)), deleted_at FROM folders WHERE owner_user_id=? AND trash_root_id=id"
+				+ ") items ORDER BY deleted_at DESC, id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+				(rs, row) -> item(rs.getString("item_type"), rs.getObject("id", UUID.class), rs.getString("item_name"), rs.getString("item_content"), rs.getTimestamp("deleted_at").toInstant()),
+				owner, owner, offset, query.size() + 1);
 		boolean hasNext = rows.size() > query.size();
 		return new TrashPage(List.copyOf(rows.subList(0, Math.min(rows.size(), query.size()))), query.page(), query.size(), hasNext);
 	}
@@ -143,8 +146,8 @@ final class NoteTrashController {
 		return ResponseEntity.noContent().build();
 	}
 
-	private TrashItem item(UUID id, String content, Instant deletedAt) {
-		return new TrashItem("NOTE", id, deletedAt, deletedAt.plus(retentionDays, ChronoUnit.DAYS), null, content);
+	private TrashItem item(String type, UUID id, String name, String content, Instant deletedAt) {
+		return new TrashItem(type, id, deletedAt, deletedAt.plus(retentionDays, ChronoUnit.DAYS), name, content);
 	}
 
 	private static UUID userId(Authentication auth) {
