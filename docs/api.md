@@ -19,13 +19,15 @@ O cliente informado é Swift. Endpoints implementados:
 | `GET /api/trash?page=0&size=30` | Bearer | `200` com `{items,page,size,hasNext}` |
 | `POST /api/trash/notes/{id}/restore` | Bearer | `200` com a nota |
 | `DELETE /api/trash/notes/{id}` | Bearer; `X-Confirm-Delete: {id}` se no-stress | `204`; exclusão definitiva da nota e dos arquivos vinculados |
+| `POST /api/trash/folders/{id}/restore` | Bearer | `200` com a pasta no destino |
+| `DELETE /api/trash/folders/{id}` | Bearer; `X-Confirm-Delete: {id}` se no-stress | `204`; exclusão definitiva da subárvore |
 | `GET /api/folders?page=0&size=30&parentId=<UUID>` | Bearer | `200` com `{items,page,size,hasNext}`; lista raízes sem `parentId` ou filhos diretos com ele |
 | `POST /api/folders` | Bearer | `{name,parentId?,color?,icon?}`; `201` com a pasta e `Location: /api/folders/{id}` |
 | `GET /api/folders/{id}` | Bearer | `200` com a pasta |
 | `PATCH /api/folders/{id}` | Bearer | Objeto não vazio com qualquer combinação de `{name,color,icon}`; omitidos preservam e `null` limpa cor/ícone |
 | `PUT /api/folders/{id}/parent` | Bearer | `{parentId}`; `200` com a pasta após a movimentação |
 | `PUT /api/folders/{id}/position` | Bearer | `{position}`; `200` com a pasta após reordenação dentro do nível |
-| `DELETE /api/folders/{id}` | Bearer | `204` se a pasta estiver sem subpastas; `409` se houver subpastas |
+| `DELETE /api/folders/{id}` | Bearer | `204`; move a pasta e toda a subárvore ativa para a lixeira |
 | `POST /api/auth/login` | Nenhuma | `{email,password}`; `200` com tokens ou `401` |
 | `POST /api/auth/refresh` | Nenhuma | `{refreshToken}`; rotaciona ambos os tokens ou retorna `401` |
 | `POST /api/auth/register` | Nenhuma | `{email}`; `202` genérico, sem senha pré-plantada |
@@ -53,11 +55,11 @@ No POST envie `Content-Type: application/json` e `{"content":"..."}`. O conteúd
 
 Datas são strings ISO-8601 em UTC com precisão de microssegundos. `version` começa em 1 e cresce a cada edição ou restauração; números nunca são reutilizados. `PUT` aplica as mesmas validações do `POST` (`400`, `415`), é idempotente para conteúdo idêntico, e vale a última escrita. São mantidas as `reader.notes.versions.max-history` versões anteriores mais recentes (padrão 50); versões rotacionadas retornam `404`, e a rotação nunca pede confirmação. A listagem mostra só essas versões anteriores, da mais nova para a mais antiga, com paginação base zero, tamanho padrão 30 e máximo 100. `GET` de `{version}` devolve o conteúdo daquela versão; o número da versão atual devolve o conteúdo atual, com `createdAt` igual ao `updatedAt` da nota. `{version}` deve ser inteiro positivo, senão `400`. Restaurar grava o conteúdo escolhido como nova versão e não reescreve linhas do histórico. Restaurar a versão atual responde `200` sem criar versão. Edição e histórico estão disponíveis só no modo de produto. Nota na lixeira retorna `404` em todas as rotas de `/api/notes`; um segundo `DELETE` retorna `404`.
 
-## Lixeira de notas
+## Lixeira
 
-`DELETE /api/notes/{id}` move a nota para a lixeira e devolve `204`. A listagem traz as notas da conta, mais recentes primeiro (`deletedAt DESC`, depois `id`), com a mesma paginação das pastas. Cada item é `{type:"NOTE",id,deletedAt,purgeAt,name,content}`: `name` é `null` e `content` é o texto da nota. `purgeAt` é `deletedAt` mais `reader.trash.retention-days` (padrão 30).
+`DELETE /api/notes/{id}` move a nota para a lixeira e devolve `204`. `DELETE /api/folders/{id}` move a pasta e as subpastas ativas para a lixeira e devolve `204`, sem confirmação. A listagem traz as notas e as raízes de pasta da conta, mais recentes primeiro (`deletedAt DESC`, depois `id`), com a mesma paginação das pastas. Cada item é `{type:"NOTE"|"FOLDER",id,deletedAt,purgeAt,name,content}`: `name` só em `FOLDER` e `content` só em `NOTE`. `purgeAt` é `deletedAt` mais `reader.trash.retention-days` (padrão 30). Uma pasta aparece uma vez, representando a subárvore excluída com ela.
 
-Restaurar devolve a nota com conteúdo, datas, histórico e vínculos de arquivos. A exclusão definitiva, com a mesma confirmação de `DELETE /api/files/{id}`, apaga a nota, o histórico e os arquivos com o mesmo `noteId`, e libera a cota deles no mesmo commit. Arquivos ligados apenas por `sourceId` são mantidos e passam a `sourceId: null`. Enquanto a nota está na lixeira, esses arquivos continuam acessíveis, contam na cota e aparecem em `GET /api/files?noteId=` (`200`), mas vincular um arquivo novo a ela retorna `404`.
+Restaurar uma nota devolve a nota com conteúdo, datas, histórico e vínculos de arquivos. Restaurar uma pasta devolve a subárvore ao pai original, se ele estiver ativo; se a pasta era raiz ou o pai está na lixeira, o destino é a raiz (`parentId` nulo), no fim do nível. Nomes repetidos são permitidos. Restaurar uma pasta que está dentro de outra pasta na lixeira retorna `409` com detalhe próprio. A exclusão definitiva de uma pasta raiz, com a mesma confirmação de `DELETE /api/files/{id}`, remove a subárvore. Pastas enviadas à lixeira antes e em separado permanecem e passam a `parentId` nulo. A exclusão definitiva de uma nota, com a mesma confirmação, apaga a nota, o histórico e os arquivos com o mesmo `noteId`, e libera a cota deles no mesmo commit. Arquivos ligados apenas por `sourceId` são mantidos e passam a `sourceId: null`. Enquanto a nota está na lixeira, esses arquivos continuam acessíveis, contam na cota e aparecem em `GET /api/files?noteId=` (`200`), mas vincular um arquivo novo a ela retorna `404`.
 
 Chaves JSON repetidas são rejeitadas com `400`; campos adicionais únicos são ignorados. Conteúdo com U+0000 ou unidades substitutas UTF-16 isoladas retorna `400`; pares válidos, como emojis, são preservados. Detalhes e componentes de saúde não são retornados. Health é o único endpoint Actuator exposto; descoberta está desativada e `/actuator`, `/actuator/info` e `/actuator/metrics` não estão disponíveis. A aplicação liga em `127.0.0.1` por padrão.
 
@@ -67,7 +69,7 @@ Pastas têm `id`, `name`, `parentId`, `color`, `icon` e `position`; opcionais se
 
 Cada resposta de pasta contém `{id,name,parentId,color,icon,position}`; `parentId`, `color` e `icon` são `null` quando ausentes. A listagem retorna `{items,page,size,hasNext}` e ordena por posição, depois UUID. Para criar uma subpasta, envie o UUID da pasta pai no `POST`. Para criar na raiz, omita `parentId` ou envie `null`. Para mover para a raiz, envie `{"parentId":null}` explicitamente no `PUT`. A movimentação leva as subpastas junto, preserva os identificadores e pode ser repetida para o mesmo destino.
 
-O nome aceita de 1 a 200 unidades UTF-16 após remover espaços em branco das extremidades, sem U+0000 ou substitutos isolados. Nomes repetidos são permitidos. Campos extras ou tipos inválidos retornam `400`. As operações exigem UUIDs canônicos e retornam `404` tanto para pasta ou pai inexistente quanto para recurso de outra conta. Mover para a própria pasta ou para uma descendente retorna `409`. A exclusão individual exige uma pasta sem subpastas. A exclusão da conta também remove toda a hierarquia da conta.
+O nome aceita de 1 a 200 unidades UTF-16 após remover espaços em branco das extremidades, sem U+0000 ou substitutos isolados. Nomes repetidos são permitidos. Campos extras ou tipos inválidos retornam `400`. As operações exigem UUIDs canônicos e retornam `404` tanto para pasta ou pai inexistente quanto para recurso de outra conta. Mover para a própria pasta ou para uma descendente retorna `409`. `DELETE` move a pasta e todas as subpastas ativas para a lixeira e retorna `204`. Pastas na lixeira retornam `404` em todas as rotas de `/api/folders`, não aparecem em listagens e não ocupam posição. A exclusão da conta também remove toda a hierarquia da conta.
 
 As rotas de pastas estão disponíveis no modo de produto. O contrato atual das notas é independente da hierarquia.
 
