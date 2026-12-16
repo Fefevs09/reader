@@ -91,6 +91,7 @@ final class ProductAccountController {
 			if (rows.isEmpty() || rows.getFirst().isBefore(now.minusSeconds(recentSeconds))) return false;
 			jdbc.update("UPDATE auth_challenges SET consumed_at=COALESCE(consumed_at,?),pending_subject=NULL,pending_email=NULL WHERE purpose=? AND (pending_email=(SELECT email FROM reader_users WHERE id=?) OR pending_subject IN (SELECT subject FROM external_identities WHERE user_id=? AND provider=?))",
 					Timestamp.from(now), "GOOGLE_EMAIL_CONFIRMATION", principal.userId(), principal.userId(), "google");
+			FileCatalog.retireAccount(jdbc, principal.userId());
 			return jdbc.update("DELETE FROM reader_users WHERE id=?", principal.userId()) == 1;
 		});
 		if (!Boolean.TRUE.equals(removed)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);

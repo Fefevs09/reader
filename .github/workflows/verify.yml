@@ -21,10 +21,11 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
 
-          report = Path('target/failsafe-reports/TEST-dev.reader.PostgresNotesIT.xml')
-          cases = ET.parse(report).getroot().findall('testcase') if report.is_file() else []
-          total = sum(case.find('skipped') is None for case in cases)
-          if total < 1:
-              raise SystemExit('No PostgreSQL integration tests ran')
-          print(f'PostgreSQL integration tests: {total}')
+          for suite in ('PostgresNotesIT', 'PostgresFileStorageIT'):
+              report = Path(f'target/failsafe-reports/TEST-dev.reader.{suite}.xml')
+              cases = ET.parse(report).getroot().findall('testcase') if report.is_file() else []
+              total = sum(case.find('skipped') is None for case in cases)
+              if total < 1:
+                  raise SystemExit(f'{suite} did not run')
+              print(f'{suite}: {total} PostgreSQL integration tests')
           PY

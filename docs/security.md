@@ -27,3 +27,7 @@ Use constraints adequadas e revise migrations com risco de perda de dados. Desen
 ## Dependências e segredos
 
 Use o mecanismo adotado pelo projeto para detectar credenciais e vulnerabilidades. Revise impacto e compatibilidade antes de atualizar dependências. Não adicione scanners redundantes. Documente como executar as verificações em development.md e como a CI reage em quality-gates.md.
+
+## Arquivos privados
+
+A aplicação autentica a conta ao emitir URLs e ao consultar metadados e conteúdo. O URL pré-assinado concede acesso ao portador. Preserve sua confidencialidade em clientes, proxies e logs do serviço S3, inclusive logs HTTP de depuração. Mantenha acesso anônimo ao bucket bloqueado. O cliente só recebe PUT para staging e GET para o conteúdo READY. Exclusões tornam o arquivo indisponível na API no commit. URLs GET emitidos podem continuar válidos até a exclusão física ou o vencimento.

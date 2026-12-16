@@ -49,3 +49,7 @@ Para alterações de comportamento HTTP, execute o backend e exercite o cenário
 ## Evidências
 
 Informe comando executado, resultado, cenários relevantes e verificações não realizadas. Classifique falhas como introduzidas, preexistentes ou ainda sem diagnóstico, sustentando a classificação com evidências. Não repita a suíte completa sem necessidade após verificações suficientes, salvo mudanças adicionais ou dúvidas não resolvidas.
+
+## Arquivos
+
+O gate padrão requer Docker para o teste H2 + MinIO real via Testcontainers. O gate postgres-it também inicia PostgreSQL real e repete o contrato de arquivos em PostgresFileStorageIT. Use Java 21 e os comandos `./mvnw -B -ntp clean verify` e `./mvnw -B -ntp -Ppostgres-it clean verify`. Os serviços, bancos e buckets desses testes são descartáveis. Em Docker Desktop sem socket padrão, exporte DOCKER_HOST com o endpoint Unix do contexto ativo e TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock. Os testes compartilhados cobrem envio e recuperação byte a byte (API e GET assinado) de IMAGE JPEG/PNG, PDF válido, COVER e THUMBNAIL, autorização (`401`/`404`/`409`/`403`), falha real de escrita S3 com recuperação e consistência de cota/limpeza sem afetar ativos, filtro/isolamento/conflito de `noteId`, exclusão de nota inclusive durante `FINALIZING`, exclusão de conta e corrida PostgreSQL entre reserva com `noteId` e exclusão de nota.
