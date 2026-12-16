@@ -35,10 +35,13 @@ class DocsIntegrationTest {
 			assertTrue(json.contains("basicAuth"));
 			assertFalse(json.contains("/actuator"));
 			assertFalse(json.contains("test-password"));
-			assertEquals(20, api.path("paths").size());
+			assertEquals(23, api.path("paths").size());
 			assertFalse(api.path("paths").has("/api/files"));
 			var paths = api.path("paths");
 			assertTrue(paths.path("/api/notes/{id}").has("put"));
+			assertTrue(paths.path("/api/notes/{id}/versions").path("get").has("parameters"));
+			assertTrue(paths.path("/api/notes/{id}/versions/{version}").path("get").path("responses").has("404"));
+			assertTrue(paths.path("/api/notes/{id}/versions/{version}/restore").path("post").path("responses").has("200"));
 			assertTrue(paths.path("/api/folders").path("get").path("responses").path("200")
 					.path("content").path("application/json").path("schema").path("$ref").asText().endsWith("/FolderPageResponse"));
 			assertTrue(paths.path("/api/folders").path("get").path("parameters").isArray());
