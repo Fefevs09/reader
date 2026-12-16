@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
+import java.time.Instant;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -97,6 +98,7 @@ final class NoteLifecycleAssertions {
 		JsonNode current = JSON.readTree(request(port, "GET", rotatedLocation, null, bearer(aliceToken), null, null).body());
 		assertEquals(5, current.path("version").asInt());
 		assertEquals("edit-4", current.path("content").asText());
+		assertVersionHistory(port, jdbc, rotatedLocation, rotatedId, current, aliceToken, bobToken);
 
 		var firstWrite = request(port, "PUT", location, "{\"content\":\"first-write\"}", bearer(aliceToken), "application/json", "\"stale\"");
 		assertEquals(200, firstWrite.statusCode(), firstWrite.body());
@@ -116,6 +118,87 @@ final class NoteLifecycleAssertions {
 		assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM notes WHERE owner_user_id=?", Integer.class, bob));
 	}
 
+	private static void assertVersionHistory(int port, JdbcTemplate jdbc, String location, UUID noteId, JsonNode current, String ownerToken, String otherToken) throws Exception {
+		String versions = location + "/versions";
+		var listed = request(port, "GET", versions, null, bearer(ownerToken), null, null);
+		assertEquals(200, listed.statusCode(), listed.body());
+		JsonNode page = JSON.readTree(listed.body());
+		assertEquals(0, page.path("page").asInt());
+		assertEquals(30, page.path("size").asInt());
+		assertFalse(page.path("hasNext").asBoolean());
+		assertEquals(2, page.path("items").size());
+		assertEquals(4, page.path("items").get(0).path("version").asInt());
+		assertEquals(3, page.path("items").get(1).path("version").asInt());
+		assertTrue(page.path("items").get(0).path("createdAt").asText().matches(TIMESTAMP), page.toString());
+		assertFalse(page.path("items").get(0).has("content"));
+		var firstPage = JSON.readTree(request(port, "GET", versions + "?page=0&size=1", null, bearer(ownerToken), null, null).body());
+		assertEquals(4, firstPage.path("items").get(0).path("version").asInt());
+		assertTrue(firstPage.path("hasNext").asBoolean());
+		assertEquals(1, firstPage.path("size").asInt());
+		var secondPage = JSON.readTree(request(port, "GET", versions + "?page=1&size=1", null, bearer(ownerToken), null, null).body());
+		assertEquals(3, secondPage.path("items").get(0).path("version").asInt());
+		assertFalse(secondPage.path("hasNext").asBoolean());
+		assertProblem(request(port, "GET", versions + "?page=-1", null, bearer(ownerToken), null, null), 400);
+
+		JsonNode archived = JSON.readTree(request(port, "GET", versions + "/4", null, bearer(ownerToken), null, null).body());
+		assertEquals(noteId.toString(), archived.path("noteId").asText());
+		assertEquals(4, archived.path("version").asInt());
+		assertEquals("edit-3", archived.path("content").asText());
+		assertTrue(archived.path("createdAt").asText().matches(TIMESTAMP), archived.toString());
+		JsonNode live = JSON.readTree(request(port, "GET", versions + "/5", null, bearer(ownerToken), null, null).body());
+		assertEquals("edit-4", live.path("content").asText());
+		assertEquals(5, live.path("version").asInt());
+		assertEquals(current.path("updatedAt").asText(), live.path("createdAt").asText());
+		assertProblem(request(port, "GET", versions + "/1", null, bearer(ownerToken), null, null), 404);
+		assertProblem(request(port, "GET", versions + "/99", null, bearer(ownerToken), null, null), 404);
+		for (String invalid : new String[] {"0", "-1", "1.5", "abc"}) {
+			assertProblem(request(port, "GET", versions + "/" + invalid, null, bearer(ownerToken), null, null), 400);
+			assertProblem(request(port, "POST", versions + "/" + invalid + "/restore", null, bearer(ownerToken), null, null), 400);
+		}
+		assertProblem(request(port, "GET", versions, null, null, null, null), 401);
+		assertProblem(request(port, "GET", versions + "/4", null, null, null, null), 401);
+		assertProblem(request(port, "POST", versions + "/4/restore", null, null, null, null), 401);
+		assertProblem(request(port, "GET", versions, null, bearer(otherToken), null, null), 404);
+		assertProblem(request(port, "GET", versions + "/4", null, bearer(otherToken), null, null), 404);
+		assertProblem(request(port, "POST", versions + "/4/restore", null, bearer(otherToken), null, null), 404);
+		assertEquals(List.of(3, 4), versions(jdbc, noteId));
+
+		var missing = request(port, "POST", versions + "/2/restore", null, bearer(ownerToken), null, null);
+		assertProblem(missing, 404);
+		assertEquals(5, jdbc.queryForObject("SELECT version FROM notes WHERE id=?", Integer.class, noteId));
+		var unchanged = request(port, "POST", versions + "/5/restore", null, bearer(ownerToken), null, null);
+		assertEquals(200, unchanged.statusCode(), unchanged.body());
+		assertEquals(5, JSON.readTree(unchanged.body()).path("version").asInt());
+		assertEquals("edit-4", JSON.readTree(unchanged.body()).path("content").asText());
+		assertEquals(List.of(3, 4), versions(jdbc, noteId));
+
+		String preservedContent = jdbc.queryForObject("SELECT content FROM note_versions WHERE note_id=? AND version=4", String.class, noteId);
+		Instant preservedAt = jdbc.queryForObject("SELECT created_at FROM note_versions WHERE note_id=? AND version=4", java.sql.Timestamp.class, noteId).toInstant();
+		var restored = request(port, "POST", versions + "/4/restore", null, bearer(ownerToken), null, null);
+		assertEquals(200, restored.statusCode(), restored.body());
+		JsonNode after = JSON.readTree(restored.body());
+		assertEquals(6, after.path("version").asInt());
+		assertEquals("edit-3", after.path("content").asText());
+		assertEquals(current.path("createdAt").asText(), after.path("createdAt").asText());
+		assertEquals(preservedContent, jdbc.queryForObject("SELECT content FROM note_versions WHERE note_id=? AND version=4", String.class, noteId));
+		assertEquals(preservedAt, jdbc.queryForObject("SELECT created_at FROM note_versions WHERE note_id=? AND version=4", java.sql.Timestamp.class, noteId).toInstant());
+		assertEquals("edit-4", jdbc.queryForObject("SELECT content FROM note_versions WHERE note_id=? AND version=5", String.class, noteId));
+		assertEquals(List.of(4, 5), versions(jdbc, noteId));
+		assertEquals(after.toString(), JSON.readTree(request(port, "GET", location, null, bearer(ownerToken), null, null).body()).toString());
+
+		var repeated = request(port, "POST", "/api/notes", "{\"content\":\"same-text\"}", bearer(ownerToken), "application/json", null);
+		assertEquals(201, repeated.statusCode(), repeated.body());
+		String repeatedLocation = repeated.headers().firstValue("Location").orElseThrow();
+		assertEquals(200, request(port, "PUT", repeatedLocation, "{\"content\":\"other\"}", bearer(ownerToken), "application/json", null).statusCode());
+		assertEquals(200, request(port, "PUT", repeatedLocation, "{\"content\":\"same-text\"}", bearer(ownerToken), "application/json", null).statusCode());
+		var again = request(port, "POST", repeatedLocation + "/versions/1/restore", null, bearer(ownerToken), null, null);
+		assertEquals(200, again.statusCode(), again.body());
+		JsonNode copied = JSON.readTree(again.body());
+		assertEquals(4, copied.path("version").asInt());
+		assertEquals("same-text", copied.path("content").asText());
+		assertEquals("other", jdbc.queryForObject("SELECT content FROM note_versions WHERE note_id=? AND version=2", String.class, UUID.fromString(copied.path("id").asText())));
+	}
+
 	static void verifyLegacy(int port, JdbcTemplate jdbc, String username, String password) throws Exception {
 		String basic = "Basic " + Base64.getEncoder().encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
 		var created = request(port, "POST", "/api/notes", "{\"content\":\"legacy text\"}", basic, "application/json", null);
@@ -131,6 +214,12 @@ final class NoteLifecycleAssertions {
 		var edit = request(port, "PUT", location, "{\"content\":\"changed\"}", basic, "application/json", null);
 		assertEquals(403, edit.statusCode());
 		assertProblem(edit, 403);
+		var versions = request(port, "GET", location + "/versions", null, basic, null, null);
+		assertProblem(versions, 404);
+		var oneVersion = request(port, "GET", location + "/versions/1", null, basic, null, null);
+		assertProblem(oneVersion, 404);
+		var restore = request(port, "POST", location + "/versions/1/restore", null, basic, null, null);
+		assertProblem(restore, 403);
 		assertEquals("legacy text", jdbc.queryForObject("SELECT content FROM notes WHERE id=? AND owner=?", String.class, id, username));
 		assertEquals(1, jdbc.queryForObject("SELECT version FROM notes WHERE id=?", Integer.class, id));
 		assertEquals(0, countVersions(jdbc, id));
